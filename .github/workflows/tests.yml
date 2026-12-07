@@ -1,0 +1,26 @@
+name: source checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  source-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check Go formatting
+        run: test -z "$(gofmt -l .)"
+      - name: Check patch whitespace
+        run: git diff-tree --check HEAD
+      - name: Check shell syntax
+        run: bash -n scripts/run-official-gorm-tests.sh
+      - name: Test the regression result gate
+        run: python3 -m unittest discover -s scripts -p 'test_*.py'

@@ -1,0 +1,115 @@
+diff --git a/tests/multi_primary_keys_test.go b/tests/multi_primary_keys_test.go
+--- a/tests/multi_primary_keys_test.go
++++ b/tests/multi_primary_keys_test.go
+@@ -41,7 +41,7 @@
+ 		t.Skip("skip sqlite, sqlserver due to it doesn't support multiple primary keys with auto increment")
+ 	}
+ 
+-	if name := DB.Dialector.Name(); name == "postgres" || name == "mysql" || name == "gaussdb" {
++	if name := DB.Dialector.Name(); name == "postgres" || name == "mysql" || name == "gaussdb" || name == "kingbase" {
+ 		stmt := gorm.Statement{DB: DB}
+ 		stmt.Parse(&Blog{})
+ 		stmt.Schema.LookUpField("ID").Unique = true
+@@ -143,8 +143,8 @@
+ 		t.Skip("skip mysql 8.4+ due to stricter foreign key requirements for non-unique referenced keys")
+ 	}
+ 
+-	if name := DB.Dialector.Name(); name == "postgres" {
+-		t.Skip("skip postgres due to it only allow unique constraint matching given keys")
++	if name := DB.Dialector.Name(); name == "postgres" || name == "kingbase" {
++		t.Skip("skip postgres/kingbase: foreign keys require a matching unique constraint")
+ 	}
+ 	if name := DB.Dialector.Name(); name == "gaussdb" {
+ 		t.Skip("skip gaussdb due to it only allow unique constraint matching given keys")
+@@ -271,8 +271,8 @@
+ 		t.Skip("skip sqlite, sqlserver due to it doesn't support multiple primary keys with auto increment")
+ 	}
+ 
+-	if name := DB.Dialector.Name(); name == "postgres" || name == "mysql" {
+-		t.Skip("skip postgres due to it only allow unique constraint matching given keys")
++	if name := DB.Dialector.Name(); name == "postgres" || name == "mysql" || name == "kingbase" {
++		t.Skip("skip postgres/mysql/kingbase: foreign keys require a matching unique constraint")
+ 	}
+ 
+ 	if name := DB.Dialector.Name(); name == "gaussdb" {
+diff --git a/tests/sql_builder_test.go b/tests/sql_builder_test.go
+--- a/tests/sql_builder_test.go
++++ b/tests/sql_builder_test.go
+@@ -463,6 +463,13 @@
+ 	expected = replaceQuoteInSQL(expected)
+ 	actually = replaceQuoteInSQL(actually)
+ 
++	// Kingbase Oracle mode expresses LIMIT/OFFSET with OFFSET/FETCH.
++	withOffset := regexp.MustCompile(`(?i)OFFSET (\d+) ROWS FETCH NEXT (\d+) ROWS? ONLY$`)
++	actually = withOffset.ReplaceAllString(actually, `LIMIT $2 OFFSET $1`)
++	fetchOnly := regexp.MustCompile(`(?i)FETCH NEXT (\d+) ROWS? ONLY$`)
++	actually = fetchOnly.ReplaceAllString(actually, `LIMIT $1`)
++
++
+ 	// ignore updated_at value, because it's generated in Gorm internal, can't to mock value on update.
+ 	updatedAtRe := regexp.MustCompile(`(?i)"updated_at"=".+?"`)
+ 	actually = updatedAtRe.ReplaceAllString(actually, `"updated_at"=?`)
+@@ -489,7 +496,7 @@
+ 	switch DB.Dialector.Name() {
+ 	case "postgres", "gaussdb":
+ 		sql = strings.ReplaceAll(sql, `"`, `"`)
+-	case "mysql", "sqlite":
++	case "mysql", "sqlite", "kingbase":
+ 		sql = strings.ReplaceAll(sql, "`", `"`)
+ 	case "sqlserver":
+ 		sql = strings.ReplaceAll(sql, `'`, `"`)
+diff --git a/tests/tests_test.go b/tests/tests_test.go
+--- a/tests/tests_test.go
++++ b/tests/tests_test.go
+@@ -7,6 +7,7 @@
+ 	"os"
+ 	"path/filepath"
+ 	"time"
++	_ "time/tzdata"
+ 
+ 	"gorm.io/driver/gaussdb"
+ 	"gorm.io/driver/mysql"
+@@ -14,6 +15,7 @@
+ 	"gorm.io/driver/sqlite"
+ 	"gorm.io/driver/sqlserver"
+ 	"gorm.io/gorm"
++	kingbase "gorm.io/driver/kingbase"
+ 	"gorm.io/gorm/logger"
+ 	. "gorm.io/gorm/utils/tests"
+ )
+@@ -45,6 +47,22 @@
+ 			os.Exit(1)
+ 		}
+ 
++		// The default-date test compares civil dates after a time.Time round
++		// trip. Match the session zone before GORM parses fixture models,
++		// including on Windows where TZ is ignored.
++		if dialector, ok := DB.Dialector.(*kingbase.Dialector); ok {
++			var zone string
++			if err := sqlDB.QueryRow("SHOW TimeZone").Scan(&zone); err != nil {
++				log.Fatalf("read KingbaseES test session time zone: %v", err)
++			}
++			location, err := time.LoadLocation(zone)
++			if err != nil {
++				log.Fatalf("load KingbaseES test session time zone %q: %v", zone, err)
++			}
++			time.Local = location
++			log.Printf("KingbaseES %s test time zone: Go Local=%s session=%s", dialector.DatabaseMode(), time.Local, zone)
++		}
++
+ 		RunMigrations()
+ 	}
+ }
+@@ -52,6 +70,12 @@
+ func OpenTestConnection(cfg *gorm.Config) (db *gorm.DB, err error) {
+ 	dbDSN := os.Getenv("GORM_DSN")
+ 	switch os.Getenv("GORM_DIALECT") {
++	case "kingbase":
++		log.Println("testing KingbaseES through the external GORM Dialector...")
++		db, err = gorm.Open(kingbase.Open(dbDSN), cfg)
++		if err == nil && os.Getenv("KINGBASE_DEBUG_SQL") == "yes" {
++			db = db.Debug()
++		}
+ 	case "mysql":
+ 		log.Println("testing mysql...")
+ 		if dbDSN == "" {
