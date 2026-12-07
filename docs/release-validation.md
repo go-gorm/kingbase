@@ -102,10 +102,46 @@ Upstream skips cover database-specific drivers, SQL/migration assertions, and
 unsupported foreign-key shapes. The adapted assertion patches are part of the
 review; passing the adapted suite does not establish every upstream feature.
 
+## Windows adapter regression
+
+The Windows run tested commit `d5480498c33e093afc42be7e37ad580ce008e07b` natively on
+Windows/amd64 with Go 1.26.2 and MinGW-w64 GCC 16.2.0 for race detection.
+The Windows client connected through SSH forwarding to the matching
+KingbaseES instances running in Ubuntu on VMware. Each mode used its
+matching original gokb SDK and a separate temporary database. Mode
+autodetection verified each connection before the integration suite ran.
+The Windows host used China Standard Time (UTC+08:00) and both
+database sessions used UTC. Oracle used its default
+`ora_input_emptystr_isnull=on`.
+
+Test counts are passed / failed / skipped.
+
+| Windows check | MySQL mode | Oracle mode |
+| --- | --- | --- |
+| KingbaseES server / gokb SDK | `V009R003C018PS008` / `V009R003C018B0003` | `V009R002C016PS003` / `V009R002C016B0006` |
+| `go build -mod=readonly ./...` | Passed | Passed |
+| `go vet -mod=readonly ./...` and `go mod verify` | Passed | Passed |
+| Unit tests, top-level | 62 / 0 / 0 | 62 / 0 / 0 |
+| Unit tests, leaf | 389 / 0 / 0 | 389 / 0 / 0 |
+| Real-database integration, top-level | 108 / 0 / 0 | 108 / 0 / 0 |
+| Real-database integration, leaf | 1617 / 0 / 10 | 1531 / 0 / 7 |
+
+The test commands were `go test -mod=readonly -race -count=1 -json .`
+and `go test -mod=readonly -race -count=1 -json ./integration`.
+The integration suite required a live DSN through
+`KINGBASE_TEST_REQUIRE_DSN=yes`. Skips include
+the three opt-in native SDK diagnostics per mode and the mode-specific
+cases described above.
+
+The first MySQL attempt was interrupted when the VM address changed
+and the SSH tunnel reset. The table uses the complete rerun.
+
 ## Scope
 
-The declared minimum Go 1.22, Windows execution, other operating systems,
-other server/SDK combinations, and installation through a published release tag
-were not validated by this run. Hosted GitHub checks validate source only;
-licensed SDK/database CI requires separate runner setup as documented in
+The Windows run covers the adapter build, unit tests, and integration tests.
+The adapted upstream GORM regression and example execution results above are
+from Linux. The declared minimum Go 1.22, other operating systems, other
+server/SDK combinations, and installation through a published release tag
+remain outside this validation. Hosted GitHub checks validate source only.
+Licensed SDK/database CI requires separate runner setup as documented in
 [contributing](../CONTRIBUTING.md).
