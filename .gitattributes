@@ -1,0 +1,5 @@
+*.go text eol=lf
+*.sh text eol=lf
+*.py text eol=lf
+# Unified-diff context intentionally contains leading spaces before Go tabs.
+*.patch text eol=lf -whitespace

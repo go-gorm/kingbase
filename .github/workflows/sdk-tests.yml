@@ -1,0 +1,52 @@
+name: SDK and database tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  sdk-tests:
+    runs-on: [self-hosted, linux, kingbase]
+    timeout-minutes: 45
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        include:
+          - mode: mysql
+            sdk_variable: KINGBASE_MYSQL_GOKB_DIR
+            dsn_secret: KINGBASE_MYSQL_DSN
+          - mode: oracle
+            sdk_variable: KINGBASE_ORACLE_GOKB_DIR
+            dsn_secret: KINGBASE_ORACLE_DSN
+    env:
+      TZ: UTC
+      GOWORK: 'off'
+      KINGBASE_TEST_REQUIRE_DSN: 'yes'
+      KINGBASE_DSN: ${{ secrets[matrix.dsn_secret] }}
+      GOKB_DIR: ${{ vars[matrix.sdk_variable] }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version: stable
+          cache: false
+      - name: Configure the separately installed SDK
+        shell: bash
+        run: |
+          test -n "$KINGBASE_DSN"
+          test -f "$GOKB_DIR/go.mod"
+          go mod edit "-replace=kingbase.com/gokb=$GOKB_DIR"
+          go mod tidy
+      - name: Build and vet
+        run: |
+          go build -mod=readonly ./...
+          go vet -mod=readonly ./...
+      - name: Run unit tests
+        run: go test -mod=readonly -race -count=1 .
+      - name: Verify server mode
+        run: go run -mod=readonly ./cmd/autodetect -expect-mode=${{ matrix.mode }}
+      - name: Run integration tests
+        run: go test -mod=readonly -race -count=1 ./integration

@@ -1,0 +1,11 @@
+/coverage.out
+/coverage.html
+/.idea/
+/.vscode/
+__pycache__/
+*.py[cod]
+
+/go.work
+/go.work.sum
+/.env
+/.env.*
