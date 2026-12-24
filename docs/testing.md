@@ -16,26 +16,45 @@ TZ=UTC go test -mod=readonly -race -count=1 .
 
 ## Integration tests
 
-Set `KINGBASE_DSN` for the test database. Run the read-only check first. Set `KINGBASE_TEST_EXPECT_MODE` to `mysql` or `oracle` to reject an unexpected server before running the full suite.
+Set `KINGBASE_DSN` for the test database. The read-only check runs first. The regular suite runs only if the server matches the expected mode. For Oracle mode, replace `mysql` with `oracle`.
 
 ```sh
-export KINGBASE_TEST_REQUIRE_DSN=yes
-KINGBASE_TEST_EXPECT_MODE=mysql go test -count=1 -v -run '^TestDatabaseMode$' ./integration &&
-  TZ=UTC go test -race -count=1 -v ./integration
+(
+  export TZ=UTC KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_SDK_DIAGNOSTICS=no
+  KINGBASE_TEST_EXPECT_MODE=mysql go test -count=1 -v -run '^TestDatabaseMode$' ./integration &&
+    go test -race -count=1 -v ./integration
+)
 ```
 
 The required-DSN flag prevents missing connection settings from turning the entire suite into skips. Review the output for mode-specific skips. To switch modes, update the SDK replacement and DSN and rerun the checks.
 
 `KINGBASE_DSN` takes precedence. With it unset, the harness also accepts `KINGBASE_MYSQL_DSN` and `KINGBASE_ORACLE_DSN`. Required mode then checks that both are present. Filter subtests using `-run='/^mysql$'` or `-run='/^oracle$'` to match the SDK.
 
+### Check the time zone
+
+The read-only check reports the database session time zone as `session_timezone`. The `TZ` variable sets the Go process's local time zone. To use UTC for both, set `TimeZone=UTC` in a keyword-value `KINGBASE_DSN`. You can also keep `Asia/Shanghai` as the session time zone. Neither option requires changing the server default.
+
+Two values can represent the same instant in different time zones. For columns that store a date and clock time, the tests compare the individual fields at the column's precision.
+
+| Column type | MySQL mode | Oracle mode |
+| --- | --- | --- |
+| Default `time.Time` | `DATETIME`, date and clock time | `TIMESTAMPTZ`, instant |
+| `TIMESTAMP` | Instant | Date and clock time |
+| `TIMESTAMPTZ` | Instant | Instant |
+| `DATETIME` | Date and clock time | Date and clock time |
+| `DATE` | Date only | Date and clock time to the second |
+| `TIME` | Clock time including fractional seconds | Clock time including fractional seconds |
+
 ## Native gokb diagnostics
 
-Three optional checks per mode exercise gokb directly through `database/sql`. They check NULL OUT values with and without prepared statements and switching away from an empty first result set. The [tested SDKs](installation.md) fail these checks. Regular runs skip the direct controls and execute the corresponding driver tests.
+The regular suite exercises OUT parameters and multiple result sets through the dialect. When the read-only check reports `sdk_diagnostics=false`, three additional direct gokb checks are skipped. The following command runs only those checks. They verify that a reused OUT parameter resets to NULL with and without a prepared statement, and that skipping an empty first result set exposes the next one.
 
 ```sh
 TZ=UTC KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_SDK_DIAGNOSTICS=yes \
-  go test -count=1 -v ./integration -run='^(TestNullableProcedureOUT|TestSDKResultSetControl)$'
+  go test -count=1 -v -run='^(TestNullableProcedureOUT|TestSDKResultSetControl)$/^(mysql|oracle)$/^(sdk-exec|jump-empty-first)$' ./integration
 ```
+
+The [tested SDKs](installation.md) fail all three checks, so `go test` exits with a nonzero status. Record these results separately. If you set `KINGBASE_TEST_SDK_DIAGNOSTICS=yes` for the full suite, any failed diagnostic causes the package to report `FAIL`.
 
 ## Upstream GORM regression
 

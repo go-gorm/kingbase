@@ -76,11 +76,12 @@ func TestDefaultModelTypeCompatibility(t *testing.T) {
 		if err := db.First(&got, want.ID).Error; err != nil {
 			t.Fatalf("read type matrix: %v", err)
 		}
+		matchTime := mode.timeCRUDMatch("default")
 		if got.ID != want.ID || got.Tiny != expected.Tiny || got.Small != expected.Small ||
 			got.Regular != expected.Regular || got.Big != expected.Big || got.Unsigned != expected.Unsigned ||
 			got.Enabled != expected.Enabled || got.Amount != expected.Amount || got.Code != expected.Code ||
 			got.Name != expected.Name || got.Notes != expected.Notes ||
-			!bytes.Equal(got.Payload, expected.Payload) || !got.SeenAt.Equal(expected.SeenAt) ||
+			!bytes.Equal(got.Payload, expected.Payload) || !matchTime(got.SeenAt, expected.SeenAt) ||
 			got.CreatedAt.IsZero() || got.UpdatedAt.IsZero() {
 			t.Fatalf("round trip mismatch: got %#v, want %#v", got, expected)
 		}

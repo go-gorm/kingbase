@@ -25,6 +25,7 @@ jobs:
       TZ: UTC
       GOWORK: 'off'
       KINGBASE_TEST_REQUIRE_DSN: 'yes'
+      KINGBASE_TEST_SDK_DIAGNOSTICS: 'no'
       KINGBASE_DSN: ${{ secrets[matrix.dsn_secret] }}
       GOKB_DIR: ${{ vars[matrix.sdk_variable] }}
     steps:

@@ -33,6 +33,13 @@ Remove `get_last_insert_id=yes` from the MySQL DSN. The driver generates `INSERT
 
 Use `-v` or `-json` to inspect skipped tests. Set `KINGBASE_TEST_REQUIRE_DSN=yes` and verify that the matching database subtests ran. For [negative examples](examples/README.md), check the expected failure and cleanup output.
 
+## The integration package reports FAIL
+
+Search for `--- FAIL:` and read the assertion for the most specific failing subtest. Some tests deliberately trigger SQL errors to check error handling. The last SQL statement in the log may belong to a passing test.
+
+- For a time value mismatch, check the column type and [`session_timezone`](testing.md#check-the-time-zone) in the read-only check output.
+- If the failing path includes `sdk-exec` or `jump-empty-first`, check whether [native diagnostics](testing.md#native-gokb-diagnostics) are enabled. Run the regular suite and direct diagnostics separately.
+
 ## Empty strings, partial results or OUT values look wrong
 
 Check the [compatibility notes](compatibility-limitations.md) before changing server settings. Inspect the statement error and close any active result set before reading OUT values or reusing the connection.

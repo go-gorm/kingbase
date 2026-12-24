@@ -33,6 +33,13 @@ KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_EXPECT_MODE=mysql \
 
 用 `-v` 或 `-json` 查看跳过项。启用 `KINGBASE_TEST_REQUIRE_DSN=yes`，并检查对应模式的子测试是否实际执行。对于[预期失败的示例](examples/README.zh-CN.md)，还需核对错误原因和清理结果。
 
+## 集成测试最后显示 FAIL
+
+先搜索 `--- FAIL:`，找到层级最深的失败子测试和对应的断言。部分用例会故意触发 SQL 错误来验证错误处理，日志末尾的 SQL 可能来自已通过的用例。
+
+- 时间读回值与预期不一致时，先核对列类型和只读检查输出的 [`session_timezone`](testing.zh-CN.md#核对时区)。
+- 失败路径含 `sdk-exec` 或 `jump-empty-first` 时，检查是否启用了[原生诊断](testing.zh-CN.md#gokb-原生诊断)。请分别运行常规回归与直连诊断。
+
 ## 空串、部分回填或输出参数异常
 
 更改数据库设置前请先核对[兼容性说明](compatibility-limitations.zh-CN.md)。检查语句错误，在读取 OUT 值或复用连接前先关闭已有结果集。

@@ -17,12 +17,14 @@ TZ=UTC go test -mod=readonly -race -count=1 .
 
 ## 实库集成测试
 
-为专用测试库设置 `KINGBASE_DSN`。先执行只读检查，再运行完整测试。需要核对目标实例时，请将首条命令中的 `KINGBASE_TEST_EXPECT_MODE` 设为 `mysql` 或 `oracle`，核对失败时应停止。
+为专用测试库设置 `KINGBASE_DSN`。以下命令先只读核对实例模式，匹配后再运行常规回归。测试 Oracle 模式时将 `mysql` 改为 `oracle`。
 
 ```sh
-export KINGBASE_TEST_REQUIRE_DSN=yes
-KINGBASE_TEST_EXPECT_MODE=mysql go test -count=1 -v -run '^TestDatabaseMode$' ./integration &&
-  TZ=UTC go test -race -count=1 -v ./integration
+(
+  export TZ=UTC KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_SDK_DIAGNOSTICS=no
+  KINGBASE_TEST_EXPECT_MODE=mysql go test -count=1 -v -run '^TestDatabaseMode$' ./integration &&
+    go test -race -count=1 -v ./integration
+)
 ```
 
 启用 `KINGBASE_TEST_REQUIRE_DSN=yes` 可以避免缺少连接配置时整组用例被跳过。查看输出时应区分模式限定的跳过项。切换模式时，更新 SDK 路径和连接串后重新执行。
@@ -30,14 +32,31 @@ KINGBASE_TEST_EXPECT_MODE=mysql go test -count=1 -v -run '^TestDatabaseMode$' ./
 `KINGBASE_DSN` 优先。未设置时，也可使用 `KINGBASE_MYSQL_DSN` 和 `KINGBASE_ORACLE_DSN`。
 此时若启用强制检查，两个变量都必须提供。可用 `-run='/^mysql$'` 或 `-run='/^oracle$'` 选择与 SDK 匹配的子测试。
 
+### 核对时区
+
+只读检查输出的 `session_timezone` 是数据库会话时区，`TZ` 设置的是 Go 进程的本地时区。要统一为 UTC，可在键值格式的 `KINGBASE_DSN` 中设置 `TimeZone=UTC`。也可以沿用 `Asia/Shanghai`，无需修改实例默认值。
+
+时间断言按列类型区分。比较时间点时，两个时区的表示可以不同。比较日期和时间时，按列精度核对各字段。
+
+| 列类型 | MySQL 模式 | Oracle 模式 |
+| --- | --- | --- |
+| 默认 `time.Time` | `DATETIME`，比较日期和时间 | `TIMESTAMPTZ`，比较时间点 |
+| `TIMESTAMP` | 时间点 | 日期和时间 |
+| `TIMESTAMPTZ` | 时间点 | 时间点 |
+| `DATETIME` | 日期和时间 | 日期和时间 |
+| `DATE` | 年月日 | 年月日和时分秒 |
+| `TIME` | 时分秒和小数秒 | 时分秒和小数秒 |
+
 ## gokb 原生诊断
 
-每种模式有三项可选诊断通过 `database/sql` 直接调用 gokb，分别检查普通和预编译执行时 NULL 输出参数的复用，以及跳过首个空结果集的行为。[已验证的 SDK](installation.zh-CN.md) 会在这三项诊断中失败。常规测试会跳过这三项直连检查，并执行对应的方言回归用例。
+常规回归会执行方言的输出参数和多结果集用例。只读检查显示 `sdk_diagnostics=false` 时，另外三项直连 gokb 的诊断会跳过。下面的命令只运行这三项，检查普通及预编译执行时复用的 OUT 参数能否清空为 NULL，以及跳过首个空结果集后能否读到下一组结果。
 
 ```sh
 TZ=UTC KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_SDK_DIAGNOSTICS=yes \
-  go test -count=1 -v ./integration -run='^(TestNullableProcedureOUT|TestSDKResultSetControl)$'
+  go test -count=1 -v -run='^(TestNullableProcedureOUT|TestSDKResultSetControl)$/^(mysql|oracle)$/^(sdk-exec|jump-empty-first)$' ./integration
 ```
+
+[已验证的 SDK](installation.zh-CN.md) 在这三项诊断中均会失败，`go test` 返回非零退出码。请单独记录诊断结果。将 `KINGBASE_TEST_SDK_DIAGNOSTICS=yes` 用于整套测试时，任一诊断失败都会使整个包显示 `FAIL`。
 
 ## GORM 上游回归
 

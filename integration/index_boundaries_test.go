@@ -351,7 +351,8 @@ func TestExplicitZeroTimePrecision(t *testing.T) {
 			if mode.name == "mysql" {
 				wantDefault = at.Truncate(time.Millisecond)
 			}
-			if !got.ZeroAt.Equal(at.Truncate(time.Second)) || !got.MilliAt.Equal(at.Truncate(time.Millisecond)) || !got.DefaultAt.Equal(wantDefault) {
+			match := mode.timeCRUDMatch("default")
+			if !match(got.ZeroAt, at.Truncate(time.Second)) || !match(got.MilliAt, at.Truncate(time.Millisecond)) || !match(got.DefaultAt, wantDefault) {
 				t.Fatalf("time precision round trip: %#v", got)
 			}
 		})
