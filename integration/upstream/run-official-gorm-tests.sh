@@ -2,7 +2,7 @@
 set -euo pipefail
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-driver_root=$(cd "$script_dir/.." && pwd)
+driver_root=$(cd "$script_dir/../.." && pwd)
 python=python3
 case "$OSTYPE" in
     msys*|cygwin*) python=python.exe ;;
@@ -39,10 +39,6 @@ if [[ -z "$test_dsn" ]]; then
     echo "refusing to run: KINGBASE_DSN is not set" >&2
     exit 2
 fi
-probe_args=()
-if [[ -n "$mode" ]]; then
-    probe_args+=("-expect-mode=$mode")
-fi
 gokb_source=$(
     cd "$driver_root"
     GOWORK=off go list -mod=readonly -m -f '{{.Dir}}' kingbase.com/gokb
@@ -58,7 +54,8 @@ esac
 # Verify the actual instance before the upstream TestMain can execute DDL.
 (
     cd "$driver_root"
-    GOWORK=off KINGBASE_DSN="$test_dsn" go run ./cmd/autodetect "${probe_args[@]}"
+    GOWORK=off KINGBASE_DSN="$test_dsn" KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_EXPECT_MODE="$mode" \
+        go test -mod=readonly -count=1 -run '^TestDatabaseMode$' ./integration
 )
 
 temporary_parent=$(mktemp -d -t gorm-kingbase-official-XXXXXXXX)

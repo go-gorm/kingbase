@@ -13,7 +13,7 @@ import tarfile
 def prepare(driver, destination):
     driver = Path(driver).resolve()
     destination = Path(destination).resolve()
-    metadata = json.loads((driver / "scripts/gorm-baseline.json").read_text())
+    metadata = json.loads((driver / "integration/upstream/gorm-baseline.json").read_text())
     module = json.loads(subprocess.check_output(["go", "mod", "edit", "-json"], cwd=driver, text=True))
     required = next(item["Version"] for item in module["Require"] if item["Path"] == "gorm.io/gorm")
     if required != metadata["version"]:
@@ -49,4 +49,4 @@ def prepare(driver, destination):
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("usage: prepare-official-gorm.py NEW_DESTINATION")
-    prepare(Path(__file__).resolve().parent.parent, Path(sys.argv[1]))
+    prepare(Path(__file__).resolve().parents[2], Path(sys.argv[1]))
