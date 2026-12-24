@@ -12,8 +12,8 @@ import (
 // than a duplicate business row. The original server error remains available.
 var ErrEnumLabelConflict = errors.New("kingbase: conflicting ENUM members")
 
-// ErrReturningMapping indicates that a partial conflict result cannot be
-// assigned to an input safely. Never silently guess a destination position.
+// ErrReturningMapping indicates an unsupported map input for INSERT or a
+// conflict result that cannot be safely assigned to the original input.
 var ErrReturningMapping = errors.New("kingbase: cannot safely map conflict RETURNING")
 
 func explainEnumDefinitionError(err error) error {

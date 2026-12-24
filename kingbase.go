@@ -212,6 +212,10 @@ func (d *Dialector) Initialize(db *gorm.DB) error {
 		callbackConfig.DeleteClauses = append(callbackConfig.DeleteClauses, "RETURNING")
 	}
 	callbacks.RegisterDefaultCallbacks(db, callbackConfig)
+	if err := db.Callback().Create().Before("gorm:before_create").Register("kingbase:validate_create_maps", validateCreateMapInput); err != nil {
+		closeOnError()
+		return fmt.Errorf("kingbase: register create map validation: %w", err)
+	}
 	if d.DatabaseMode() == ModeOracle {
 		// Scan uses these statement-local labels for both queries and DML
 		// RETURNING, including Model(...).Scan through the Row processor.

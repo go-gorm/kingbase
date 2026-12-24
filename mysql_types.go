@@ -75,9 +75,11 @@ func mysqlIntegerType(field *schema.Field) string {
 func (d *Dialector) mysqlStringType(field *schema.Field) string {
 	size := field.Size
 	if size == 0 {
-		hasIndex := field.TagSettings["INDEX"] != "" || field.TagSettings["UNIQUE"] != ""
+		// ParseIndexes runs after column definitions are built and only sets
+		// Field.UniqueIndex for single-column indexes. Use the original tags.
+		hasIndex := field.TagSettings["INDEX"] != "" || field.TagSettings["UNIQUEINDEX"] != "" || field.TagSettings["UNIQUE"] != ""
 		if field.PrimaryKey || field.HasDefaultValue || hasIndex {
-			// MySQL 索引、主键和默认值不适合落到 text；沿用 GORM MySQL 的保守长度。
+			// Keep the same default length for both unique index spellings.
 			size = 191
 		}
 	}

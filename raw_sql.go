@@ -9,26 +9,40 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	"gorm.io/gorm/logger"
 )
 
-const sqlBuildErrorKey = "kingbase:sql_build_error"
+// Model and Table may return a DB that GORM mutates in place. Clone its
+// statement before building a replacement template, keeping the transaction,
+// model, settings and context but not the previous SQL's positional values.
+func sqlTemplateSession(db *gorm.DB) *gorm.DB {
+	tx := db.Session(&gorm.Session{Initialized: true})
+	if tx.Error != nil {
+		return tx
+	}
+	tx.Statement.SQL.Reset()
+	tx.Statement.Vars = nil
+	return tx
+}
 
 // Raw builds raw SQL with lexical bind recognition. Use it for SQL templates
 // containing literal/comment question marks: GORM's Raw parses its template
 // before Dialector callbacks run and cannot be intercepted at execution time.
 func Raw(db *gorm.DB, query string, args ...interface{}) *gorm.DB {
-	tx := db.Raw("?", Expr(query, args...))
-	// Row has no error return. Defer this expression's bind error to the
-	// executor so Row().Scan receives a normal error-bearing *sql.Row.
-	if db.Error == nil && tx.Error != nil && !tx.DryRun {
-		tx.Statement.Settings.Store(sqlBuildErrorKey, tx.Error)
+	tx := sqlTemplateSession(db)
+	if tx.Error == nil {
+		tx = tx.Raw("?", Expr(query, args...))
+	}
+	if tx.Error != nil {
+		// Retain the failed template for diagnostics, never a partial query.
 		tx.Statement.SQL.Reset()
 		tx.Statement.SQL.WriteString(query)
-		if tx.Statement.SQL.Len() == 0 {
+		// With no SQL, Find tries to infer a table from scalar destinations
+		// and wraps a second error, hiding the original from errors.Is.
+		if query == "" {
 			tx.Statement.SQL.WriteByte(' ')
 		}
 		tx.Statement.Vars = nil
-		tx.Error = nil
 	}
 	return tx
 }
@@ -36,7 +50,11 @@ func Raw(db *gorm.DB, query string, args ...interface{}) *gorm.DB {
 // Exec is the lexical counterpart of gorm.DB.Exec. It executes once; a write
 // whose outcome is uncertain is never retried through another execution path.
 func Exec(db *gorm.DB, query string, args ...interface{}) *gorm.DB {
-	return db.Exec("?", Expr(query, args...))
+	tx := sqlTemplateSession(db)
+	if tx.Error != nil {
+		return tx
+	}
+	return tx.Exec("?", Expr(query, args...))
 }
 
 // Expr can also be used with Where or Clauses. Values and structured
@@ -49,6 +67,10 @@ type sqlExpression struct {
 }
 
 func (expr sqlExpression) Build(builder clause.Builder) {
+	if strings.TrimSpace(expr.query) == "" {
+		builder.AddError(fmt.Errorf("%w: empty SQL template", ErrSQLCompatibility))
+		return
+	}
 	mode := ModeOracle
 	if stmt, ok := builder.(*gorm.Statement); ok {
 		if d, ok := stmt.DB.Dialector.(interface{ DatabaseMode() Mode }); ok {
@@ -69,7 +91,7 @@ func (expr sqlExpression) Build(builder clause.Builder) {
 				named[k] = x
 			}
 		default:
-			addSQLNamedFields(named, reflect.ValueOf(v))
+			addSQLNamedFields(named, reflect.ValueOf(v), nil)
 		}
 	}
 	used := make([]bool, len(expr.args))
@@ -80,7 +102,7 @@ func (expr sqlExpression) Build(builder clause.Builder) {
 			builder.AddError(fmt.Errorf("%w: unclosed SQL quote or block comment", ErrSQLCompatibility))
 			return
 		}
-		if token.kind != sqlBind {
+		if !token.isBind(named) {
 			continue
 		}
 		var value interface{}
@@ -89,7 +111,7 @@ func (expr sqlExpression) Build(builder clause.Builder) {
 			var ok bool
 			value, ok = named[token.name]
 			if !ok {
-				// MySQL session variables and GORM's unresolved @names remain SQL.
+				// Preserve GORM's unresolved @names outside MySQL mode.
 				if expr.query[token.start] == '@' {
 					continue
 				}
@@ -131,7 +153,10 @@ func (expr sqlExpression) Build(builder clause.Builder) {
 		}
 		_, _ = builder.WriteString(expr.query[start:token.start])
 		before := strings.TrimSpace(expr.query[:token.start])
-		addSQLValue(builder, value, strings.HasSuffix(before, "("))
+		addSQLValue(builder, value, strings.HasSuffix(before, "("), nil)
+		if stmt, ok := builder.(*gorm.Statement); ok && stmt.Error != nil {
+			return
+		}
 		start = token.end
 	}
 	_, _ = builder.WriteString(expr.query[start:])
@@ -152,9 +177,19 @@ func (expr sqlExpression) Build(builder clause.Builder) {
 		return
 	}
 }
-func addSQLNamedFields(named map[string]interface{}, value reflect.Value) {
-	if !value.IsValid() {
-		return
+
+func addSQLNamedFields(named map[string]interface{}, value reflect.Value, seen map[any]bool) {
+	// An embedded pointer can lead back to its containing struct. Do not
+	// recurse indefinitely while collecting names, even for positional args.
+	if value.Kind() == reflect.Ptr && value.Elem().Kind() == reflect.Struct {
+		ptr := value.Interface()
+		if seen[ptr] {
+			return
+		}
+		if seen == nil {
+			seen = make(map[any]bool)
+		}
+		seen[ptr] = true
 	}
 	value = reflect.Indirect(value)
 	if value.Kind() != reflect.Struct {
@@ -167,14 +202,38 @@ func addSQLNamedFields(named map[string]interface{}, value reflect.Value) {
 			continue
 		}
 		if f.Anonymous {
-			addSQLNamedFields(named, value.Field(i))
+			addSQLNamedFields(named, value.Field(i), seen)
 		}
 		named[f.Name] = value.Field(i).Interface()
 	}
 }
-func addSQLValue(builder clause.Builder, value interface{}, inParentheses bool) {
-	if sub, ok := value.(*gorm.DB); ok && sub != nil && sub.Statement.SQL.Len() > 0 {
+
+func addSQLValue(builder clause.Builder, value interface{}, inParentheses bool, parents []reflect.Value) {
+	if sub, ok := value.(*gorm.DB); ok {
+		if sub == nil || sub.Config == nil || sub.Statement == nil {
+			builder.AddError(gorm.ErrInvalidDB)
+			return
+		}
+		// GORM's AddVar copies SQL and Vars but not errors from a subquery.
+		// Build lazy queries on a private DryRun session before embedding them.
+		if sub.Error == nil && sub.Statement.SQL.Len() == 0 {
+			sub = sub.Session(&gorm.Session{Initialized: true, DryRun: true, Logger: logger.Discard})
+			sub = sub.Callback().Query().Execute(sub)
+		}
+		if sub.Error != nil {
+			builder.AddError(sub.Error)
+			return
+		}
 		sqlExpression{query: sub.Statement.SQL.String(), args: sub.Statement.Vars}.Build(builder)
+		return
+	}
+	rv := reflect.ValueOf(value)
+	if _, ok := value.(clause.Expression); ok {
+		if rv.Kind() == reflect.Ptr && rv.IsNil() {
+			builder.AddError(fmt.Errorf("%w: nil SQL expression %T", gorm.ErrInvalidValue, value))
+			return
+		}
+		builder.AddVar(builder, value)
 		return
 	}
 	if _, ok := value.(driver.Valuer); ok {
@@ -185,17 +244,41 @@ func addSQLValue(builder clause.Builder, value interface{}, inParentheses bool) 
 		builder.AddVar(builder, value)
 		return
 	}
-	rv := reflect.ValueOf(value)
-	if inParentheses && rv.IsValid() && (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) && rv.Type().Elem().Kind() != reflect.Uint8 {
+	// Check nested expressions and subqueries in both IN (?) and IN ?.
+	if (rv.Kind() == reflect.Slice || rv.Kind() == reflect.Array) && rv.Type().Elem().Kind() != reflect.Uint8 {
 		if rv.Len() == 0 {
-			builder.AddVar(builder, nil)
+			if inParentheses {
+				builder.AddVar(builder, nil)
+			} else {
+				_, _ = builder.WriteString("(NULL)")
+			}
 			return
+		}
+		// A slice can contain itself through an interface. Only compare
+		// ancestors so the same list may still appear in separate tuples.
+		if rv.Kind() == reflect.Slice {
+			for _, parent := range parents {
+				if parent.Type() == rv.Type() && parent.Len() == rv.Len() && parent.Pointer() == rv.Pointer() {
+					builder.AddError(fmt.Errorf("%w: cyclic SQL bind list", gorm.ErrInvalidValue))
+					return
+				}
+			}
+			parents = append(parents, rv)
+		}
+		if !inParentheses {
+			_ = builder.WriteByte('(')
 		}
 		for i := 0; i < rv.Len(); i++ {
 			if i > 0 {
 				_ = builder.WriteByte(',')
 			}
-			builder.AddVar(builder, rv.Index(i).Interface())
+			addSQLValue(builder, rv.Index(i).Interface(), false, parents)
+			if stmt, ok := builder.(*gorm.Statement); ok && stmt.Error != nil {
+				return
+			}
+		}
+		if !inParentheses {
+			_ = builder.WriteByte(')')
 		}
 		return
 	}

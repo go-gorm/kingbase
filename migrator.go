@@ -34,11 +34,20 @@ func (m Migrator) queryRaw(sqlText string, values ...interface{}) *gorm.DB {
 // 未显式指定 schema 时把 CURRENT_SCHEMA() 作为 SQL 表达式嵌入元信息查询，
 // 从而不依赖用户名、dbname 或固定 public 假设。
 func (m Migrator) CurrentSchema(stmt *gorm.Statement, table string) (interface{}, interface{}) {
+	return m.catalogTable(stmt, table)
+}
+
+func (m Migrator) catalogTable(stmt *gorm.Statement, table string) (interface{}, string) {
 	if schemaName, tableName, ok := splitQualifiedName(table); ok {
 		return m.dialector.catalogName(schemaName), m.dialector.catalogName(tableName)
 	}
 	if stmt.TableExpr != nil {
-		if schemaName, _, ok := splitQualifiedName(stmt.TableExpr.SQL); ok {
+		if schemaName, tableName, ok := splitQualifiedName(stmt.TableExpr.SQL); ok {
+			// For a quoted db.Table expression GORM may leave stmt.Table
+			// empty and later fill it with the model's default table name.
+			if stmt.Schema != nil && table == stmt.Table {
+				table = tableName
+			}
 			return m.dialector.catalogName(schemaName), m.dialector.catalogName(table)
 		}
 	}
@@ -151,7 +160,8 @@ func (m Migrator) HasConstraintWithError(value interface{}, name string) (bool, 
 		if constraint != nil {
 			name = constraint.GetName()
 		}
-		schemaName, tableName := m.CurrentSchema(stmt, table)
+		owner := constraintOwner(stmt, table)
+		schemaName, tableName := m.CurrentSchema(owner, owner.Table)
 		return m.queryRaw(
 			"SELECT count(*) FROM information_schema.table_constraints WHERE constraint_schema = ? AND table_name = ? AND constraint_name = ?",
 			schemaName, tableName, m.dialector.catalogName(name),
@@ -163,32 +173,28 @@ func (m Migrator) HasConstraintWithError(value interface{}, name string) (bool, 
 // MigrateColumnUnique finds UNIQUE constraints by their actual target column.
 // A plain standalone unique index can back the requested constraint without a
 // second index. ColumnType.Unique alone cannot distinguish the two objects.
-func (m Migrator) MigrateColumnUnique(value interface{}, field *schema.Field, _ gorm.ColumnType) error {
+func (m Migrator) MigrateColumnUnique(value interface{}, field *schema.Field, column gorm.ColumnType) error {
 	if field.PrimaryKey {
 		return nil
 	}
-	queryTx, execTx := m.GetQueryAndExecTx()
+	if !field.Unique && column != nil {
+		if unique, known := column.Unique(); known && !unique {
+			return nil
+		}
+	}
 	return m.RunWithValue(value, func(stmt *gorm.Statement) error {
 		nameTable := stmt.Table
 		if stmt.Schema != nil {
 			nameTable = stmt.Schema.Table
 		}
 		name := m.DB.NamingStrategy.UniqueName(nameTable, field.DBName)
-		queryMigrator := m
-		queryMigrator.Migrator.Config.DB = queryTx
 		if !field.Unique {
-			// Preserve the existing removal scope: only the GORM-named
-			// constraint is managed here, not arbitrary custom constraints.
-			hasConstraint, err := queryMigrator.HasConstraintWithError(value, name)
-			if err != nil {
-				return err
-			}
-			if hasConstraint {
-				return execTx.Migrator().DropConstraint(value, name)
-			}
-			return nil
+			return m.dropColumnUnique(stmt, field.DBName, name)
 		}
 
+		queryTx, execTx := m.GetQueryAndExecTx()
+		queryMigrator := m
+		queryMigrator.Migrator.Config.DB = queryTx
 		schemaName, tableName := m.CurrentSchema(stmt, stmt.Table)
 		columnName := m.dialector.catalogName(field.DBName)
 		var constraints []string
@@ -222,14 +228,16 @@ WHERE ns.nspname = ? AND obj.relname = ?`, schemaName, m.dialector.catalogName(n
 	})
 }
 
-const singleColumnUniqueConstraintSQL = `
+const singleColumnUniquePredicate = `
 SELECT con.conname
 FROM pg_catalog.pg_constraint AS con
 JOIN pg_catalog.pg_class AS tbl ON tbl.oid = con.conrelid
 JOIN pg_catalog.pg_namespace AS ns ON ns.oid = tbl.relnamespace
 JOIN pg_catalog.pg_attribute AS attr ON attr.attrelid = tbl.oid AND attr.attnum = con.conkey[1]
 WHERE ns.nspname = ? AND tbl.relname = ? AND attr.attname = ?
-  AND con.contype = 'u' AND pg_catalog.array_length(con.conkey, 1) = 1
+  AND con.contype = 'u' AND pg_catalog.array_length(con.conkey, 1) = 1`
+
+const singleColumnUniqueConstraintSQL = singleColumnUniquePredicate + `
 ORDER BY con.conname
 LIMIT 1`
 
@@ -348,18 +356,21 @@ func (m Migrator) ensureReferenceUniqueConstraint(stmt *gorm.Statement, constrai
 		if !matches {
 			continue
 		}
-		schemaName, tableName := m.CurrentSchema(stmt, constraint.ReferenceSchema.Table)
+		target, err := m.referenceTable(stmt, constraint)
+		if err != nil {
+			return err
+		}
 		var count int64
 		if err := m.queryRaw(
 			"SELECT count(*) FROM information_schema.table_constraints WHERE constraint_schema = ? AND table_name = ? AND constraint_name = ? AND constraint_type = 'UNIQUE'",
-			schemaName, tableName, m.dialector.catalogName(index.Name),
+			target.schema, target.name, m.dialector.catalogName(index.Name),
 		).Scan(&count).Error; err != nil {
 			return err
 		}
 		if count == 0 {
 			if err := m.DB.Exec(
 				"ALTER TABLE ? ADD CONSTRAINT ? UNIQUE USING INDEX ?",
-				clause.Table{Name: constraint.ReferenceSchema.Table}, clause.Column{Name: index.Name}, clause.Column{Name: index.Name},
+				m.ddlIdentifier(target.schema, target.name), m.ddlIdentifier(index.Name), m.ddlIdentifier(index.Name),
 			).Error; err != nil {
 				return err
 			}
@@ -369,17 +380,49 @@ func (m Migrator) ensureReferenceUniqueConstraint(stmt *gorm.Statement, constrai
 	return nil
 }
 
-func (m Migrator) CreateConstraint(value interface{}, name string) error {
-	if err := m.RunWithValue(value, func(stmt *gorm.Statement) error {
-		constraint, _ := m.GuessConstraintInterfaceAndTable(stmt, name)
-		if foreignKey, ok := constraint.(*schema.Constraint); ok {
-			return m.ensureReferenceUniqueConstraint(stmt, foreignKey)
-		}
-		return nil
-	}); err != nil {
-		return err
+func (m Migrator) referenceTable(stmt *gorm.Statement, fk *schema.Constraint) (migrationTable, error) {
+	if fk.ReferenceSchema == nil {
+		return migrationTable{}, fmt.Errorf("kingbase: foreign key %q has no reference schema", fk.Name)
 	}
-	return m.Migrator.CreateConstraint(value, name)
+	if fk.ReferenceSchema == stmt.Schema {
+		return m.resolveMigrationTable(stmt)
+	}
+	return m.resolveMigrationTable(&gorm.Statement{DB: stmt.DB, Table: fk.ReferenceSchema.Table})
+}
+
+func (m Migrator) CreateConstraint(value interface{}, name string) error {
+	return m.RunWithValue(value, func(stmt *gorm.Statement) error {
+		constraint, table := m.GuessConstraintInterfaceAndTable(stmt, name)
+		fk, ok := constraint.(*schema.Constraint)
+		if !ok {
+			return m.Migrator.CreateConstraint(value, name)
+		}
+		// GORM's generic CreateConstraint substitutes the model's TableExpr
+		// even when the FK belongs to a child or join table. Resolve each end
+		// independently and keep the UNIQUE attachment and FK creation atomic.
+		return m.migrationTransaction(func(m Migrator) error {
+			owner, err := m.resolveMigrationTable(constraintOwner(stmt, table))
+			if err != nil {
+				return err
+			}
+			reference, err := m.referenceTable(stmt, fk)
+			if err != nil {
+				return err
+			}
+			if err := m.ensureReferenceUniqueConstraint(stmt, fk); err != nil {
+				return err
+			}
+			// GORM v1.31 builds (name, foreign keys, reference table, keys).
+			// Retain its column lists and ON UPDATE/DELETE clauses.
+			sqlText, args := fk.Build()
+			if len(args) != 4 || args[2] != (clause.Table{Name: fk.ReferenceSchema.Table}) {
+				return fmt.Errorf("kingbase: cannot locate reference table in foreign key %q", fk.Name)
+			}
+			args[2] = m.ddlIdentifier(reference.schema, reference.name)
+			return m.DB.Exec("ALTER TABLE ? ADD "+sqlText,
+				append([]interface{}{m.ddlIdentifier(owner.schema, owner.name)}, args...)...).Error
+		})
+	})
 }
 
 func (m Migrator) AddColumn(value interface{}, fieldName string) error {
@@ -424,6 +467,10 @@ func (m Migrator) commentColumn(stmt *gorm.Statement, field *schema.Field) error
 // AlterColumn 使用各兼容模式原生接受的 MODIFY 形式。GORM 通用实现使用
 // PostgreSQL 的 ALTER COLUMN TYPE，在 MySQL/Oracle 兼容语法下并不稳定。
 func (m Migrator) AlterColumn(value interface{}, fieldName string) error {
+	return m.alterColumn(value, fieldName, "")
+}
+
+func (m Migrator) alterColumn(value interface{}, fieldName, dataType string) error {
 	return m.RunWithValue(value, func(stmt *gorm.Statement) error {
 		if stmt.Schema == nil {
 			return errors.New("kingbase: failed to get schema while altering column")
@@ -436,9 +483,12 @@ func (m Migrator) AlterColumn(value interface{}, fieldName string) error {
 		// MODIFY without an explicit NULL does not relax an existing NOT NULL.
 		// Oracle mode also rejects DEFAULT appended to MODIFY, so handle the
 		// default with its own ALTER COLUMN statement in both modes.
-		fullType := m.DataTypeOf(field) + " NULL"
+		if dataType == "" {
+			dataType = m.DataTypeOf(field)
+		}
+		fullType := dataType + " NULL"
 		if field.NotNull {
-			fullType = m.DataTypeOf(field) + " NOT NULL"
+			fullType = dataType + " NOT NULL"
 		}
 		alter := func(tx *gorm.DB) error {
 			var err error
@@ -524,14 +574,7 @@ func (m Migrator) DropTable(values ...interface{}) error {
 func (m Migrator) indexIdentifier(stmt *gorm.Statement, name string) clause.Column {
 	schemaName, _ := m.CurrentSchema(stmt, stmt.Table)
 	if namespace, ok := schemaName.(string); ok {
-		quote := "`"
-		if m.dialector.DatabaseMode() == ModeOracle {
-			quote = `"`
-		}
-		part := func(value string) string {
-			return quote + strings.ReplaceAll(value, quote, quote+quote) + quote
-		}
-		return clause.Column{Name: part(namespace) + "." + part(name)}
+		return m.ddlIdentifier(namespace, name)
 	}
 	return clause.Column{Name: name}
 }
@@ -580,47 +623,16 @@ func (m Migrator) CreateIndex(value interface{}, name string) error {
 
 		// CREATE INDEX and COMMENT ON INDEX form one migration step. If the
 		// second statement fails, leave no half-created index behind.
-		return m.DB.Transaction(func(tx *gorm.DB) error {
+		create := func(tx *gorm.DB) error {
 			if err := tx.Exec(createSQL, values...).Error; err != nil {
 				return err
 			}
 			return tx.Exec("COMMENT ON INDEX ? IS ?", m.indexIdentifier(stmt, idx.Name), commentLiteral).Error
-		})
-	})
-}
-
-func (m Migrator) DropIndex(value interface{}, name string) error {
-	return m.RunWithValue(value, func(stmt *gorm.Statement) error {
-		if stmt.Schema != nil {
-			if index := stmt.Schema.LookIndex(name); index != nil {
-				name = index.Name
-			}
 		}
-		schemaName, tableName := m.CurrentSchema(stmt, stmt.Table)
-		var uniqueConstraintCount int64
-		if err := m.queryRaw(
-			"SELECT count(*) FROM information_schema.table_constraints WHERE constraint_schema = ? AND table_name = ? AND constraint_name = ? AND constraint_type = 'UNIQUE'",
-			schemaName, tableName, m.dialector.catalogName(name),
-		).Scan(&uniqueConstraintCount).Error; err != nil {
-			return err
+		if m.DB.DryRun {
+			return create(m.DB)
 		}
-		if uniqueConstraintCount > 0 {
-			return m.DB.Exec("ALTER TABLE ? DROP CONSTRAINT ?", m.CurrentTable(stmt), clause.Column{Name: name}).Error
-		}
-		// Both KingbaseES modes accept a standalone index name. The MySQL
-		// mode rejects GORM's MySQL-style "DROP INDEX ... ON table" form.
-		return m.DB.Exec("DROP INDEX ?", m.indexIdentifier(stmt, name)).Error
-	})
-}
-
-func (m Migrator) RenameIndex(value interface{}, oldName, newName string) error {
-	return m.RunWithValue(value, func(stmt *gorm.Statement) error {
-		// KingbaseES MySQL mode also renames the index directly. It rejects
-		// MySQL's "ALTER TABLE ... RENAME INDEX ... TO ..." form.
-		return m.DB.Exec(
-			"ALTER INDEX ? RENAME TO ?",
-			m.indexIdentifier(stmt, oldName), clause.Column{Name: newName},
-		).Error
+		return m.DB.Transaction(create)
 	})
 }
 

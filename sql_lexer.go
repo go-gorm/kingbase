@@ -15,6 +15,7 @@ const (
 	sqlQuotedIdentifier
 	sqlComment
 	sqlBind
+	sqlMySQLVariable
 	sqlSemicolon
 )
 
@@ -24,6 +25,16 @@ type sqlToken struct {
 	name       string
 	ordinal    int
 	unclosed   bool
+}
+
+// An unquoted MySQL @name is a bind only when the caller supplied that
+// exact name. @@system variables and quoted variable names never bind.
+func (t sqlToken) isBind(named map[string]interface{}) bool {
+	if t.kind == sqlMySQLVariable && t.name != "" {
+		_, supplied := named[t.name]
+		return supplied
+	}
+	return t.kind == sqlBind
 }
 
 // sqlTokens identifies protected SQL regions before interpreting bind markers.
@@ -108,6 +119,25 @@ func sqlTokens(query string, mode Mode) []sqlToken {
 				i++
 			}
 			tokens = append(tokens, sqlToken{kind: sqlQuotedIdentifier, start: start, end: i, unclosed: !closed})
+		case mode == ModeMySQL && query[i] == '@':
+			i++
+			system := i < len(query) && query[i] == '@'
+			if system {
+				i++
+			}
+			begin := i
+			for i < len(query) {
+				r, n := utf8.DecodeRuneInString(query[i:])
+				if !unicode.IsLetter(r) && !unicode.IsDigit(r) && r != '_' && r != '$' && r != '.' {
+					break
+				}
+				i += n
+			}
+			t := sqlToken{kind: sqlMySQLVariable, start: start, end: i}
+			if !system {
+				t.name = query[begin:i]
+			}
+			tokens = append(tokens, t)
 		case strings.HasPrefix(query[i:], "::") || strings.HasPrefix(query[i:], ":=") || strings.HasPrefix(query[i:], "@@"):
 			i += 2
 		case query[i] == '?':
@@ -180,34 +210,75 @@ func sqlFirstWord(query string, mode Mode) string {
 	return ""
 }
 
-// Only independent query statements are split. Procedure definitions, anonymous
-// blocks, transaction control and parameterized batches keep their server path.
+func sqlDirectiveComment(raw string) bool {
+	return strings.HasPrefix(raw, "/*+") || strings.HasPrefix(raw, "/*!") || strings.HasPrefix(raw, "--+")
+}
+
+// An unprepared pool already sends unsplit queries directly to KES.
 func sqlQueryBatch(query string, mode Mode) []string {
-	start := 0
-	var parts []string
-	for _, t := range sqlTokens(query, mode) {
+	parts, _ := classifySQLBatch(query, mode)
+	return parts
+}
+
+// Split only batches of recognized queries. If a query batch also contains
+// an unclassified fragment, send it whole without caching a failed prepare.
+// DML, procedure bodies and transaction control retain their original path.
+func classifySQLBatch(query string, mode Mode) (parts []string, direct bool) {
+	if !strings.Contains(query, ";") {
+		return nil, false
+	}
+	// KES rejects some Unicode whitespace and vertical tabs as SQL input.
+	const space = " \t\r\n\f"
+	start, pos := 0, 0
+	var inQuery, nonempty bool
+	// Apply the same checks to the tail, even without a final semicolon.
+	end := sqlToken{kind: sqlSemicolon, start: len(query), end: len(query)}
+	for _, t := range append(sqlTokens(query, mode), end) {
 		if t.unclosed {
-			return nil
+			return nil, false
 		}
+		// Numbers and punctuation may live entirely between lexer tokens.
+		if !inQuery {
+			if gap := strings.Trim(query[pos:t.start], space); gap != "" {
+				nonempty = true
+				if strings.Trim(gap, space+"(") != "" {
+					direct = true
+				}
+			}
+		}
+		pos = t.end
 		if t.kind == sqlSemicolon {
-			if p := strings.TrimSpace(query[start:t.start]); sqlFirstWord(p, mode) != "" {
-				parts = append(parts, p)
+			if inQuery {
+				parts = append(parts, strings.Trim(query[start:t.start], space))
+			} else if nonempty {
+				direct = true
 			}
 			start = t.end
+			inQuery, nonempty = false, false
+			continue
+		}
+		if inQuery {
+			continue
+		}
+		switch t.kind {
+		case sqlComment:
+			nonempty = nonempty || sqlDirectiveComment(query[t.start:t.end])
+		case sqlWord:
+			switch strings.ToUpper(query[t.start:t.end]) {
+			case "SELECT", "VALUES", "SHOW":
+				inQuery = true
+			default:
+				return nil, false
+			}
+		default:
+			direct = true
 		}
 	}
-	if p := strings.TrimSpace(query[start:]); sqlFirstWord(p, mode) != "" {
-		parts = append(parts, p)
+	if direct {
+		return nil, len(parts) > 0
 	}
 	if len(parts) < 2 {
-		return nil
+		return nil, false
 	}
-	for _, p := range parts {
-		switch sqlFirstWord(p, mode) {
-		case "SELECT", "VALUES", "SHOW":
-		default:
-			return nil
-		}
-	}
-	return parts
+	return parts, false
 }

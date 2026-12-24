@@ -123,6 +123,24 @@ func (conn *recordingConn) QueryContext(_ context.Context, query string, args []
 		}
 		return rows, nil
 	}
+	if strings.Contains(normalized, "con.conname as unique_name from pg_catalog.pg_index as ind") {
+		if err := recordingFilter(normalized, values, "ns.nspname", "tbl.relname", 3); err != nil {
+			return nil, err
+		}
+		if !strings.Contains(normalized, "and idx.relname = ?") {
+			return nil, fmt.Errorf("missing index name filter: %s", normalized)
+		}
+		quote := "`"
+		if normalizeMode(Mode(conn.mode)) == ModeOracle {
+			quote = `"`
+		}
+		rows := &recordingRows{columns: []string{"index_name", "unique_name"}}
+		if (values[0] == "public" && values[1] == "ddl_models" && (values[2] == "idx_old" || values[2] == "idx_new")) ||
+			(values[0] == "tenant.part"+quote+"x" && values[1] == "probe" && values[2] == "owner"+quote+"s.idx") {
+			rows.values = [][]driver.Value{{values[2], nil}}
+		}
+		return rows, nil
+	}
 	if strings.Contains(lowerQuery, "from pg_catalog.pg_index as ind") {
 		if err := recordingFilter(normalized, values, "ns.nspname", "tbl.relname", 2); err != nil {
 			return nil, err

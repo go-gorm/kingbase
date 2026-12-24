@@ -3,8 +3,10 @@ package kingbase
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -15,7 +17,7 @@ func (d *Dialector) ClauseBuilders() map[string]clause.ClauseBuilder {
 	if d.DatabaseMode() == ModeOracle {
 		return map[string]clause.ClauseBuilder{
 			"LIMIT":       oracleLimitClauseBuilder,
-			"ON CONFLICT": oracleOnConflictClauseBuilder,
+			"ON CONFLICT": new(oracleConflictTargets).build,
 			"VALUES":      d.valuesClauseBuilder,
 		}
 	}
@@ -34,11 +36,27 @@ func indexOptionColumn(option schema.IndexOption) (string, bool) {
 	return option.Field.DBName, true
 }
 
+// Each root DB installs its own builder. Sessions share immutable candidate
+// names, never the clause.Columns used to build a particular statement.
+type oracleConflictTargets struct {
+	bySchema sync.Map // *schema.Schema -> func() [][]string
+}
+
+func (targets *oracleConflictTargets) candidates(model *schema.Schema) [][]string {
+	load, ok := targets.bySchema.Load(model)
+	if !ok {
+		load, _ = targets.bySchema.LoadOrStore(model, sync.OnceValue(func() [][]string {
+			return oracleConflictCandidates(model)
+		}))
+	}
+	return load.(func() [][]string)()
+}
+
 // Oracle mode requires a conflict target for DO UPDATE. GORM's association
 // callback leaves it empty when a related model has no primary key. Infer a
 // target only when the model declares exactly one usable unique key; choosing
 // between several keys would silently change which conflict gets updated.
-func oracleOnConflictClauseBuilder(current clause.Clause, builder clause.Builder) {
+func (targets *oracleConflictTargets) build(current clause.Clause, builder clause.Builder) {
 	onConflict, ok := current.Expression.(clause.OnConflict)
 	if !ok || onConflict.DoNothing || onConflict.OnConstraint != "" || len(onConflict.Columns) > 0 {
 		current.Build(builder)
@@ -50,7 +68,21 @@ func oracleOnConflictClauseBuilder(current clause.Clause, builder clause.Builder
 		return
 	}
 
-	var candidates [][]clause.Column
+	candidates := targets.candidates(stmt.Schema)
+	if len(candidates) != 1 {
+		stmt.AddError(fmt.Errorf("kingbase: Oracle ON CONFLICT DO UPDATE requires an explicit conflict target; found %d eligible unique keys", len(candidates)))
+		return
+	}
+	onConflict.Columns = make([]clause.Column, len(candidates[0]))
+	for i, name := range candidates[0] {
+		onConflict.Columns[i] = clause.Column{Name: name}
+	}
+	current.Expression = onConflict
+	current.Build(builder)
+}
+
+func oracleConflictCandidates(model *schema.Schema) [][]string {
+	var candidates [][]string
 	seen := make(map[string]bool)
 	addCandidate := func(names []string) {
 		if len(names) == 0 {
@@ -61,14 +93,23 @@ func oracleOnConflictClauseBuilder(current clause.Clause, builder clause.Builder
 			return
 		}
 		seen[key] = true
-		columns := make([]clause.Column, len(names))
-		for i, name := range names {
-			columns[i] = clause.Column{Name: name}
-		}
-		candidates = append(candidates, columns)
+		candidates = append(candidates, names)
 	}
-	addCandidate(stmt.Schema.PrimaryFieldDBNames)
-	for _, index := range stmt.Schema.ParseIndexes() {
+	addCandidate(slices.Clone(model.PrimaryFieldDBNames))
+
+	// GORM v1.31.2 ParseIndexes writes Field.UniqueIndex and may set
+	// Schema.err. Give it private fields containing only the inputs it reads.
+	// Field.Schema retains the model's naming strategy for unnamed indexes.
+	var local schema.Schema
+	for _, field := range model.Fields {
+		if field.TagSettings["INDEX"] != "" || field.TagSettings["UNIQUEINDEX"] != "" {
+			local.Fields = append(local.Fields, &schema.Field{
+				Name: field.Name, DBName: field.DBName, Schema: field.Schema,
+				Tag: field.Tag, TagSettings: field.TagSettings,
+			})
+		}
+	}
+	for _, index := range local.ParseIndexes() {
 		if index.Class != "UNIQUE" || index.Where != "" || len(index.Fields) == 0 {
 			continue
 		}
@@ -83,18 +124,12 @@ func oracleOnConflictClauseBuilder(current clause.Clause, builder clause.Builder
 		}
 		addCandidate(names)
 	}
-	for _, constraint := range stmt.Schema.ParseUniqueConstraints() {
+	for _, constraint := range model.ParseUniqueConstraints() {
 		if constraint.Field != nil {
 			addCandidate([]string{constraint.Field.DBName})
 		}
 	}
-	if len(candidates) != 1 {
-		stmt.AddError(fmt.Errorf("kingbase: Oracle ON CONFLICT DO UPDATE requires an explicit conflict target; found %d eligible unique keys", len(candidates)))
-		return
-	}
-	onConflict.Columns = candidates[0]
-	current.Expression = onConflict
-	current.Build(builder)
+	return candidates
 }
 
 func (d *Dialector) valuesClauseBuilder(current clause.Clause, builder clause.Builder) {

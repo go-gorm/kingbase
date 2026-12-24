@@ -698,8 +698,8 @@ func TestKBDDLModeSpecificDryRun(t *testing.T) {
 				{"create", func() error { return migrator.CreateTable(&ddlModel{}) }, []string{"CREATE TABLE " + q("ddl_models"), "CREATE UNIQUE INDEX", comment}},
 				{"add-column", func() error { return migrator.AddColumn(&ddlModel{}, "Name") }, []string{"ALTER TABLE " + q("ddl_models") + " ADD " + q("name"), comment}},
 				{"alter-column", func() error { return migrator.AlterColumn(&ddlModel{}, "Name") }, []string{"ALTER TABLE " + q("ddl_models") + modify + q("name"), comment}},
-				{"rename-index", func() error { return migrator.RenameIndex(&ddlModel{}, "idx_old", "idx_new") }, []string{"ALTER INDEX " + q("idx_old") + " RENAME TO " + q("idx_new")}},
-				{"drop-index", func() error { return migrator.DropIndex(&ddlModel{}, "idx_new") }, []string{"DROP INDEX " + q("idx_new")}},
+				{"rename-index", func() error { return migrator.RenameIndex(&ddlModel{}, "idx_old", "idx_new") }, []string{"ALTER INDEX " + q("public") + "." + q("idx_old") + " RENAME TO " + q("idx_new")}},
+				{"drop-index", func() error { return migrator.DropIndex(&ddlModel{}, "idx_new") }, []string{"DROP INDEX " + q("public") + "." + q("idx_new")}},
 				{"drop-table", func() error { return migrator.DropTable(&ddlModel{}) }, []string{drop + q("ddl_models")}},
 			} {
 				t.Run(operation.name, func(t *testing.T) {
@@ -727,8 +727,13 @@ func TestKBDDLModeSpecificDryRun(t *testing.T) {
 func TestKBSchemaIndexIdentifierQuoting(t *testing.T) {
 	for _, mode := range []Mode{ModeMySQL, ModeOracle} {
 		t.Run(string(mode), func(t *testing.T) {
-			pool := &capturePool{}
-			db, err := gorm.Open(New(Config{Conn: pool, Mode: mode}), &gorm.Config{DisableAutomaticPing: true})
+			pool, err := sql.Open(testDriverName, string(mode))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer pool.Close()
+			log := &traceLogger{}
+			db, err := gorm.Open(New(Config{Conn: pool, Mode: mode}), &gorm.Config{DisableAutomaticPing: true, DryRun: true, Logger: log})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -743,7 +748,7 @@ func TestKBSchemaIndexIdentifierQuoting(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := "ALTER INDEX " + q(namespace) + "." + q(index) + " RENAME TO " + q("renamed")
-			if got := pool.lastQuery(t); got != want {
+			if got := log.joinedSQL(); !strings.HasSuffix(got, "\n"+want) {
 				t.Fatalf("quoted schema/index SQL=%s want=%s", got, want)
 			}
 		})

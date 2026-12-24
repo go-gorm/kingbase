@@ -97,13 +97,7 @@ func (d *Dialector) Explain(sqlText string, vars ...interface{}) string {
 		result.WriteString(sqlText[start:])
 		return result.String()
 	}
-	var binds []oracleBind
-	for _, t := range sqlTokens(sqlText, ModeMySQL) {
-		if t.kind == sqlBind {
-			binds = append(binds, oracleBind{start: t.start, end: t.end, name: t.name, ordinal: t.ordinal})
-		}
-	}
-	values, err := mysqlSQLBindValues(binds, vars)
+	binds, values, err := mysqlSQLBindings(sqlText, vars)
 	if err != nil {
 		return sqlText
 	}

@@ -16,12 +16,12 @@ import (
 	"gorm.io/gorm/schema"
 )
 
-// Resolve primary-key providers exactly once, retaining the same scalar that
+// Resolve matching key providers exactly once, retaining the same scalar that
 // is subsequently bound in VALUES. Arbitrary server expressions cannot be
 // evaluated in advance without changing their SQL evaluation semantics.
 func resolveConflictKey(db *gorm.DB, value interface{}, depth int) (interface{}, error) {
 	if depth > 16 {
-		return nil, fmt.Errorf("%w: recursive primary-key Valuer", ErrReturningMapping)
+		return nil, fmt.Errorf("%w: recursive conflict key Valuer", ErrReturningMapping)
 	}
 	if value == nil {
 		return nil, nil
@@ -51,9 +51,9 @@ func resolveConflictKey(db *gorm.DB, value interface{}, depth int) (interface{},
 		if (sql == "?" || sql == "(?)") && len(value.Vars) == 1 {
 			return resolveConflictKey(db, value.Vars[0], depth+1)
 		}
-		return nil, fmt.Errorf("%w: server-computed primary key; use explicit keys or a full returned result set", ErrReturningMapping)
+		return nil, fmt.Errorf("%w: server-computed conflict key; use explicit keys or a separate result destination", ErrReturningMapping)
 	case clause.Expression:
-		return nil, fmt.Errorf("%w: unsupported primary-key expression", ErrReturningMapping)
+		return nil, fmt.Errorf("%w: unsupported conflict key expression", ErrReturningMapping)
 	default:
 		return driver.DefaultParameterConverter.ConvertValue(value)
 	}
@@ -61,7 +61,7 @@ func resolveConflictKey(db *gorm.DB, value interface{}, depth int) (interface{},
 
 func conflictKeyPart(field *schema.Field, value interface{}) (string, error) {
 	if value == nil {
-		return "", fmt.Errorf("%w: NULL primary key %q", ErrReturningMapping, field.DBName)
+		return "", fmt.Errorf("%w: NULL matching column %q", ErrReturningMapping, field.DBName)
 	}
 	var text string
 	switch value := value.(type) {
@@ -76,7 +76,7 @@ func conflictKeyPart(field *schema.Field, value interface{}) (string, error) {
 	case schema.Int, schema.Uint:
 		number, ok := new(big.Int).SetString(strings.TrimSpace(text), 10)
 		if !ok {
-			return "", fmt.Errorf("%w: non-integer primary key %q", ErrReturningMapping, field.DBName)
+			return "", fmt.Errorf("%w: non-integer matching column %q", ErrReturningMapping, field.DBName)
 		}
 		return "n:" + number.String(), nil
 	case schema.Bytes:
