@@ -1,23 +1,14 @@
-# Pinned GORM regression baseline
+# GORM regression suite
 
-`gorm-v1.31.2.tar.gz` is an unmodified GORM source archive from
-<https://codeload.github.com/go-gorm/gorm/tar.gz/refs/tags/v1.31.2>.
-The archive includes GORM's MIT license. It contains no gokb SDK.
+[Testing guide](../../docs/testing.md) · [Compatibility notes](../../docs/compatibility-limitations.md)
 
-The source URL, archive root, version, and SHA-256 checksum are recorded in
-[`scripts/gorm-baseline.json`](../../scripts/gorm-baseline.json). The preparation
-script verifies the version and checksum before extracting into a fresh
-directory. Regression patches are applied only to that temporary copy.
-
-After configuring the SDK in the main `go.mod` and the dedicated `KINGBASE_DSN`, the optional runner
-executes GORM core and database tests for the selected mode:
+The suite runs GORM's core and database tests against a dedicated KingbaseES test database. It creates and drops objects. Configure the SDK and `KINGBASE_DSN` first. From the driver root, run the command for your server mode.
 
 ```sh
-KINGBASE_TEST_ALLOW_DDL=yes bash scripts/run-official-gorm-tests.sh -p=1 -parallel=1
+TZ=UTC KINGBASE_TEST_ALLOW_DDL=yes bash integration/upstream/run-official-gorm-tests.sh mysql -p=1 -parallel=1
+TZ=UTC KINGBASE_TEST_ALLOW_DDL=yes bash integration/upstream/run-official-gorm-tests.sh oracle -p=1 -parallel=1
 ```
 
-The runner requires Bash, Python 3, `patch`, and a Go toolchain satisfying the
-upstream modules' own requirements. It creates and drops test objects. Review
-the [compatibility limitations](../../docs/compatibility-limitations.md) when
-interpreting results; in particular, Oracle empty-string semantics can differ
-from the upstream tests' assumptions.
+The mode argument checks the connection before fixture setup. Omit it to use automatic detection. The runner verifies the [manifest](gorm-baseline.json) against `go.mod` and the archive checksum, extracts a temporary copy, then applies the test patches. It checks the Go test output for missing or incomplete results, including the `gorm.io/gorm/tests` package.
+
+The [upstream archive](https://codeload.github.com/go-gorm/gorm/tar.gz/refs/tags/v1.31.2) contains the unmodified GORM v1.31.2 source under the [MIT license](LICENSE).
