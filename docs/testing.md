@@ -16,7 +16,9 @@ TZ=UTC go test -mod=readonly -race -count=1 .
 
 ## Integration tests
 
-Set `KINGBASE_DSN` for the test database. The read-only check runs first. The regular suite runs only if the server matches the expected mode. For Oracle mode, replace `mysql` with `oracle`.
+Follow the [source testing steps](../README.md#test-from-source) to configure the SDK and `KINGBASE_DSN` for the test database. The read-only check runs first. The regular suite runs with race detection only if the server matches the expected mode. For Oracle mode, replace `mysql` with `oracle`.
+
+`KINGBASE_TEST_SDK_DIAGNOSTICS` is off by default. You can leave it unset. The subshell below sets it to `no` to override any diagnostics enabled in the parent shell.
 
 ```sh
 (
@@ -47,7 +49,9 @@ Two values can represent the same instant in different time zones. For columns t
 
 ## Native gokb diagnostics
 
-The regular suite exercises OUT parameters and multiple result sets through the dialect. When the read-only check reports `sdk_diagnostics=false`, three additional direct gokb checks are skipped. The following command runs only those checks. They verify that a reused OUT parameter resets to NULL with and without a prepared statement, and that skipping an empty first result set exposes the next one.
+`KINGBASE_TEST_SDK_DIAGNOSTICS` is an optional integration test environment variable. Only lowercase `yes` enables three additional checks that call gokb directly through `database/sql`. With the variable unset, empty or set to `no`, the read-only check reports `sdk_diagnostics=false`. The regular suite still tests OUT parameters and multiple result sets through the dialect.
+
+Enable diagnostics just for the following command. It checks whether a reused OUT parameter resets to NULL with and without a prepared statement, and whether skipping an empty first result set exposes the next one.
 
 ```sh
 TZ=UTC KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_SDK_DIAGNOSTICS=yes \

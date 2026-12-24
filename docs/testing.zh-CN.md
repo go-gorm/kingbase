@@ -17,7 +17,9 @@ TZ=UTC go test -mod=readonly -race -count=1 .
 
 ## 实库集成测试
 
-为专用测试库设置 `KINGBASE_DSN`。以下命令先只读核对实例模式，匹配后再运行常规回归。测试 Oracle 模式时将 `mysql` 改为 `oracle`。
+按[源码自测步骤](../README.zh-CN.md#从源码自测)配置 SDK 和专用测试库的 `KINGBASE_DSN`。以下命令先只读核对实例模式，匹配后再运行带竞态检测的常规回归。测试 Oracle 模式时将 `mysql` 改为 `oracle`。
+
+`KINGBASE_TEST_SDK_DIAGNOSTICS` 默认关闭，可以不设。这里在子 shell 中显式设为 `no`，避免继承外层环境中开启的诊断。
 
 ```sh
 (
@@ -49,7 +51,9 @@ TZ=UTC go test -mod=readonly -race -count=1 .
 
 ## gokb 原生诊断
 
-常规回归会执行方言的输出参数和多结果集用例。只读检查显示 `sdk_diagnostics=false` 时，另外三项直连 gokb 的诊断会跳过。下面的命令只运行这三项，检查普通及预编译执行时复用的 OUT 参数能否清空为 NULL，以及跳过首个空结果集后能否读到下一组结果。
+`KINGBASE_TEST_SDK_DIAGNOSTICS` 是集成测试的可选环境变量。只有值为小写 `yes` 时，测试才会通过 `database/sql` 直接调用 gokb 执行三项附加诊断。未设置、留空或设为 `no` 时，只读检查显示 `sdk_diagnostics=false`，常规回归仍会执行方言的输出参数和多结果集用例。
+
+建议只为下面这条命令启用诊断。它检查普通及预编译执行时复用的 OUT 参数能否清空为 NULL，以及跳过首个空结果集后能否读到下一组结果。
 
 ```sh
 TZ=UTC KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_SDK_DIAGNOSTICS=yes \

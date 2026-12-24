@@ -36,6 +36,32 @@ set `KINGBASE_DSN` to your connection string, then run `go mod tidy` and
 The driver runs `SHOW database_mode` when it connects. Both SDKs use the same
 Go module path, so switching SDKs requires a rebuild.
 
+## Test from source
+
+Run these commands **from the driver repository root**. Use a disposable test database. The integration tests create and drop tables and the fixed schemas `gorm_kb_accept_scope_a` and `gorm_kb_accept_scope_b`.
+
+Replace the SDK path and connection placeholders and configure TLS for your environment. This local example uses MySQL mode. For Oracle mode, change `mysql` to `oracle`. The last command runs a read-only connection check.
+
+```sh
+go mod edit -replace=kingbase.com/gokb=/path/to/sdk/kingbase.com/gokb
+go mod tidy
+export KINGBASE_DSN='host=HOST port=PORT user=USER password=PASSWORD dbname=TEST_DB sslmode=disable TimeZone=UTC'
+export TZ=UTC KINGBASE_TEST_REQUIRE_DSN=yes
+KINGBASE_TEST_EXPECT_MODE=mysql go test -count=1 -v -run '^TestDatabaseMode$' ./integration
+```
+
+- `TZ` sets the Go process's local time zone. `TimeZone` in the DSN sets the database session time zone. You can replace either `UTC` value with `Asia/Shanghai` independently. Check `session_timezone` in the output to verify the session setting.
+- `KINGBASE_TEST_REQUIRE_DSN=yes` makes missing connection settings fail the tests instead of skipping the suite.
+- **Leave `KINGBASE_TEST_SDK_DIAGNOSTICS` unset** for regular tests. The default output is `sdk_diagnostics=false`. Only lowercase `yes` enables three additional [direct gokb diagnostics](docs/testing.md#native-gokb-diagnostics). Any failed diagnostic makes the package report `FAIL`. If diagnostics are enabled, run `unset KINGBASE_TEST_SDK_DIAGNOSTICS` and repeat the check.
+
+Once the check passes and you have verified `mode`, `database` and `schema`, run the unit and integration tests.
+
+```sh
+go test -count=1 . && go test -count=1 -v ./integration
+```
+
+Both commands should report `ok`. If you see `FAIL`, use the [troubleshooting guide](docs/troubleshooting.md#the-integration-package-reports-fail) to identify the failing subtest.
+
 ## Guides
 
 - [Installation and SDK versions](docs/installation.md)
