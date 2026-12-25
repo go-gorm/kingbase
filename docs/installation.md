@@ -1,53 +1,52 @@
-# Installation
+# Install the dialect and configure the gokb driver
 
-[Driver overview](../README.md) · [Usage](usage.md)
+[Dialect overview](../README.md) · [Usage](usage.md)
 
-Use Go 1.22 or later and a Go toolchain supported by your SDK. The commands below use a POSIX shell.
+The KingbaseES dialect, `gorm.io/driver/kingbase`, depends on `gorm.io/gorm v1.31.2` and the Go driver supplied by Kingbase, `kingbase.com/gokb`. Use Go 1.22 or later and a toolchain supported by the selected driver. The commands below use a POSIX shell.
 
-## Choose the SDK
+## Choose the gokb driver
 
-Obtain the Go driver from [Kingbase](https://www.kingbase.com.cn/download.html) or your vendor distribution. These combinations have been tested together.
+Obtain the Go driver for your server from [Kingbase](https://www.kingbase.com.cn/download.html) or your vendor distribution. These combinations have been tested together.
 
-| Compatibility mode | KingbaseES version | SDK archive |
+| Compatibility mode | KingbaseES version | gokb driver archive |
 | --- | --- | --- |
 | MySQL | `V009R003C018PS008` | `KingbaseES_V009R003C018B0003_GOLANG.zip` |
 | Oracle | `V009R002C016PS003` | `KingbaseES_V009R002C016B0006_GOLANG.zip` |
 
-Extract the SDK and locate the directory whose `go.mod` declares `module kingbase.com/gokb`. Each build uses one SDK. To switch SDKs, update its path and rebuild.
+Extract the archive and locate the directory whose `go.mod` declares `module kingbase.com/gokb`. Use its absolute path for `/path/to/gokb` below. Both drivers share a module path. Select one per build and update the path and rebuild when switching drivers.
 
-## Run a local application
+## Use the dialect in an application
 
-Create the application outside the driver checkout. Substitute absolute paths for the checkout and SDK directories.
+Go needs access to `gorm.io/driver/kingbase` through a module proxy or direct repository access. For HTTP 404 errors, [check module resolution and permissions](troubleshooting.md#go-cannot-resolve-gormiodriverkingbase).
+
+Create the application outside the dialect checkout. For an existing application, run only the last command in the main module's root directory.
 
 ```sh
 mkdir kingbase-demo
 cd kingbase-demo
 go mod init example.com/kingbase-demo
-go mod edit -replace=gorm.io/driver/kingbase=/path/to/kingbase
-go mod edit -replace=kingbase.com/gokb=/path/to/sdk/kingbase.com/gokb
+go mod edit -replace=kingbase.com/gokb=/path/to/gokb
 ```
 
-Save the [connection example](usage.md#connect-and-query) as `main.go` before running `go mod tidy`. For a local test, replace the connection placeholders below. Use your deployment's TLS policy and secret management for real credentials.
+Save the [connection example](../README.md#connect-to-kingbasees) as `main.go` and enter your local test connection details. Run the following commands. Go resolves the dialect module from the import in your code. No path to a local dialect checkout is needed.
 
 ```sh
-export KINGBASE_DSN='host=HOST port=PORT user=USER password=PASSWORD dbname=DATABASE sslmode=disable'
 go mod tidy
 go run .
 ```
 
-Expect `connected mode=mysql value=42` or `connected mode=oracle value=42`.
-The application needs its own SDK replacement because Go ignores [replacements in dependencies](https://go.dev/ref/mod#go-mod-file-replace). The SDK requirement `v0.0.0` is a placeholder for that local directory.
+A successful connection prints `connected to kingbase`. To read the DSN from the environment and check parameter binding, see [Connect and query](usage.md#connect-and-query).
 
-To use a published version, remove the local driver replacement with `go mod edit -dropreplace=gorm.io/driver/kingbase`, keep the SDK replacement and run `go get gorm.io/driver/kingbase@VERSION` with an available tag.
+The `replace` above selects only the gokb driver supplied by Kingbase. The dialect uses `kingbase.com/gokb v0.0.0` as a placeholder. Configure the driver in the application because Go ignores [replace directives in dependencies](https://go.dev/ref/mod#go-mod-file-replace).
 
-## Build the driver from source
+## Build the dialect from source
 
-Run these commands in the driver checkout to build the packages and [examples](examples/README.md).
+To develop or test the dialect, configure gokb in the dialect repository root and build the dialect and [examples](examples/README.md).
 
 ```sh
-go mod edit -replace=kingbase.com/gokb=/path/to/sdk/kingbase.com/gokb
+go mod edit -replace=kingbase.com/gokb=/path/to/gokb
 go mod tidy
 go build ./...
 ```
 
-In MySQL mode leave `get_last_insert_id` disabled. The driver uses `INSERT ... RETURNING` to read generated IDs. See [troubleshooting](troubleshooting.md) for module and connection errors.
+In MySQL mode leave `get_last_insert_id` disabled. The dialect uses `INSERT ... RETURNING` to read generated IDs. See [troubleshooting](troubleshooting.md) for module and connection errors.

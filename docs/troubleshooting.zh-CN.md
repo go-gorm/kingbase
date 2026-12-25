@@ -2,11 +2,19 @@
 
 [安装说明](installation.zh-CN.md) · [使用指南](usage.zh-CN.md) · [测试说明](testing.zh-CN.md)
 
+## Go 找不到 gorm.io/driver/kingbase
+
+确认应用源码已导入 `gorm.io/driver/kingbase`。在应用模块根目录检查方言模块是否可用。
+
+```sh
+go list -m gorm.io/driver/kingbase@latest
+```
+
+若返回 `unrecognized import path` 或 HTTP 404，请检查模块代理、模块路径解析和仓库访问权限。确认能获取方言后再执行 `go mod tidy`。
+
 ## Go 找不到 kingbase.com/gokb
 
-`v0.0.0` 是本地 SDK 的占位版本。请在编译应用的主模块中设置 SDK 替换，再执行 `go mod tidy`。确认目标目录的 `go.mod` 声明了 `module kingbase.com/gokb`。
-
-如果 Go 尝试下载本地方言，请在应用中同时指定方言源码路径。先保存引用驱动的源文件，再执行 `go mod tidy`。可通过以下命令查看 Go 实际选用的 SDK。
+`kingbase.com/gokb` 是金仓提供的 Go 驱动，`v0.0.0` 是占位版本。按[安装说明](installation.zh-CN.md)在应用主模块中配置驱动，确认目标目录的 `go.mod` 声明了 `module kingbase.com/gokb`。运行以下命令查看 Go 选用的驱动目录。
 
 ```sh
 go list -mod=readonly -m -f '{{.Dir}}' kingbase.com/gokb
@@ -16,7 +24,7 @@ go list -mod=readonly -m -f '{{.Dir}}' kingbase.com/gokb
 
 ## 连接失败或兼容模式不符
 
-检查主机、端口、数据库、凭据、TLS 和 SDK 与实例的版本对应关系。设置 `KINGBASE_DSN` 后，在方言根目录执行只读检查。Oracle 模式请将 `mysql` 改为 `oracle`。
+检查主机、端口、数据库、凭据、TLS 和 gokb 驱动与实例的版本对应关系。设置 `KINGBASE_DSN` 后，在方言根目录执行只读检查。Oracle 模式请将 `mysql` 改为 `oracle`。
 
 ```sh
 KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_EXPECT_MODE=mysql \

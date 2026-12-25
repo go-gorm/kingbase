@@ -1,6 +1,6 @@
 # 兼容性与使用限制
 
-[使用示例](usage.zh-CN.md) · [已验证的 SDK](installation.zh-CN.md)
+[使用示例](usage.zh-CN.md) · [已验证的 gokb 驱动](installation.zh-CN.md)
 
 下列说明适用于 GORM v1.31.2 和安装指南中列出的金仓版本。使用回填字段、查询结果或影响行数前，请先检查执行错误。
 
@@ -103,7 +103,7 @@ FROM tenant.accounts;
 ### MySQL 枚举值
 
 `enable_ci=on` 时，`Alpha` 和 `alpha` 等仅大小写不同的枚举值可能在系统目录中冲突。
-可用 `errors.Is(err, kingbase.ErrEnumLabelConflict)` 判断，并查看原始 SDK 错误。调整模型前请先与厂商核实实例配置。
+可用 `errors.Is(err, kingbase.ErrEnumLabelConflict)` 判断，并查看gokb 返回的原始错误。调整模型前请先与厂商核实实例配置。
 
 ## 构造查询
 
@@ -150,6 +150,6 @@ err := db.MapColumns(map[string]string{"display_value": "name"}).
 
 读取单条 `CALL` 的结果时，方言使用预编译查询。请先读完或关闭结果集，再读取 OUT 参数或复用连接。切换结果集前，方言会先消费当前组，也能处理首组为空的情况。
 
-纯 OUT 接收类型为 `sql.NullInt64`、`sql.NullString`、`sql.NullBool` 或 `sql.NullFloat64` 时，每次调用使用独立的初始空值，在 `Exec` 成功或结果流成功关闭后回填。INOUT、与 INOUT 共用接收变量的 OUT 及其他类型由 SDK 处理。
+纯 OUT 接收类型为 `sql.NullInt64`、`sql.NullString`、`sql.NullBool` 或 `sql.NullFloat64` 时，每次调用使用独立的初始空值，在 `Exec` 成功或结果流成功关闭后回填。INOUT、与 INOUT 共用接收变量的 OUT 及其他类型由 gokb 驱动处理。
 
 直接调用 gokb 时不会经过上述处理。直连时请先遍历当前组至 `Next` 返回 false，再调用 `NextResultSet`。检查 `Rows.Err()` 和 `Rows.Close()`。参见[原生诊断](testing.zh-CN.md#gokb-原生诊断)和[存储过程示例](examples/README.zh-CN.md#存储过程调用)。

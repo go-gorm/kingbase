@@ -2,21 +2,29 @@
 
 [Installation](installation.md) · [Usage](usage.md) · [Testing](testing.md)
 
+## Go cannot resolve gorm.io/driver/kingbase
+
+Check that your source imports `gorm.io/driver/kingbase`. Verify that the dialect module is available from your application's module root.
+
+```sh
+go list -m gorm.io/driver/kingbase@latest
+```
+
+For `unrecognized import path` or HTTP 404 errors, check the module proxy, import path resolution and repository access. Once Go can fetch the dialect, run `go mod tidy`.
+
 ## Go cannot resolve kingbase.com/gokb
 
-The version `v0.0.0` points to a locally supplied SDK. Set the replacement in the module that builds the application before running `go mod tidy`. Check that the directory contains a `go.mod` declaring `module kingbase.com/gokb`.
-
-If Go tries to download a local driver, set its replacement in the application too. Save the source file that imports the driver before running `go mod tidy`. Inspect the SDK selected by Go with the following command.
+`kingbase.com/gokb` is the Go driver supplied by Kingbase. Its version `v0.0.0` is a placeholder. Follow the [installation guide](installation.md) to configure the driver in the main module. Check that the target directory contains a `go.mod` declaring `module kingbase.com/gokb`. Inspect the selected driver directory with this command.
 
 ```sh
 go list -mod=readonly -m -f '{{.Dir}}' kingbase.com/gokb
 ```
 
-If a surrounding Go workspace supplies an unexpected replacement, try the command with `GOWORK=off`.
+If a surrounding Go workspace supplies an unexpected module path, try the command with `GOWORK=off`.
 
 ## A connection fails or the mode is unexpected
 
-Check host, port, database, credentials, TLS and the server/SDK combination. With `KINGBASE_DSN` set, use the read-only check from the driver root. For Oracle replace `mysql` with `oracle`.
+Check the host, port, database, credentials and TLS settings. Confirm that the gokb driver matches the server version. With `KINGBASE_DSN` set, run the read-only check from the dialect repository root. For Oracle mode, change `mysql` to `oracle`.
 
 ```sh
 KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_EXPECT_MODE=mysql \
@@ -27,7 +35,7 @@ Explicit `ModeMySQL` and `ModeOracle` bypass detection. They leave the server co
 
 ## Duplicate RETURNING or get_last_insert_id errors
 
-Remove `get_last_insert_id=yes` from the MySQL DSN. The driver generates `INSERT ... RETURNING` for identity values. If you supplied an existing pool, check the DSN used to create it.
+Remove `get_last_insert_id=yes` from the MySQL DSN. The dialect generates `INSERT ... RETURNING` for identity values. If you supplied an existing pool, check the DSN used to create it.
 
 ## Tests exit successfully without connecting
 

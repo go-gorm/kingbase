@@ -2,7 +2,7 @@
 
 [Installation](../installation.md) · [Usage](../usage.md)
 
-Configure the SDK in the driver checkout and set `KINGBASE_DSN` to a dedicated test database. Run the following command from the repository root to check a MySQL-mode connection without modifying data.
+Configure the gokb driver in the dialect checkout and set `KINGBASE_DSN` to a dedicated test database. Run the following command from the repository root to check a MySQL-mode connection without modifying data.
 
 ```sh
 go run ./docs/examples/connection-session -mode mysql -case connection-ok

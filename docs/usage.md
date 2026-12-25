@@ -1,10 +1,18 @@
-# Using the driver
+# Using the KingbaseES dialect
 
 [Installation](installation.md) · [Examples](examples/README.md) · [Compatibility](compatibility-limitations.md)
 
 ## Connect and query
 
-Save the program as `main.go` and set `KINGBASE_DSN`. This read-only query checks parameter binding and prints the detected mode.
+Configure the gokb driver in the application module as described in [Installation](installation.md). This example uses the same KingbaseES dialect as the [quick start](../README.md#connect-to-kingbasees). It reads the DSN from the environment and checks parameter binding with a read-only query.
+
+Set the connection details for your local test database. For production, configure TLS and supply credentials through a secure configuration mechanism.
+
+```sh
+export KINGBASE_DSN='host=127.0.0.1 port=54321 user=USER password=PASSWORD dbname=test sslmode=disable TimeZone=UTC'
+```
+
+Save the following program as `main.go`.
 
 ```go
 package main
@@ -46,6 +54,13 @@ func main() {
     mode := db.Dialector.(*kingbase.Dialector).DatabaseMode()
     fmt.Printf("connected mode=%s value=%d\n", mode, value)
 }
+```
+
+Run the following commands. A successful connection prints `connected mode=mysql value=42` or `connected mode=oracle value=42`.
+
+```sh
+go mod tidy
+go run .
 ```
 
 `Open` runs `SHOW database_mode` during initialization. Unsupported modes return an error. The five-second context in this example limits the query.
@@ -126,7 +141,7 @@ if err := db.Raw("SELECT :value + :value", sql.Named("value", 21)).Row().Scan(&r
 }
 ```
 
-Use `kingbase.Raw`, `kingbase.Exec` and `kingbase.Expr` when quoted text, identifiers or comments contain placeholder-like text. GORM may parse those characters before an ordinary `db.Raw` call reaches the driver. Bind user input as values.
+Use `kingbase.Raw`, `kingbase.Exec` and `kingbase.Expr` when quoted text, identifiers or comments contain placeholder-like text. GORM may parse those characters before an ordinary `db.Raw` call reaches the dialect. Bind user input as values.
 
 ```go
 var literal string
@@ -168,7 +183,7 @@ Use `kingbase.New(kingbase.Config{...})` to customize initialization.
 | Field | Behavior |
 | --- | --- |
 | `DSN` | Connection string used to create a pool |
-| `DriverName` | Defaults to `kingbase`, registered by gokb |
+| `DriverName` | Defaults to `kingbase`, registered by the gokb driver |
 | `Conn` | Accepts a caller-owned `gorm.ConnPool` |
 | `Mode` | Defaults to `ModeAuto`. `ModeMySQL` and `ModeOracle` bypass detection and must match the server |
 | `ModeDetectionTimeout` | Five seconds for zero or negative values, limited to mode detection |
@@ -189,4 +204,4 @@ if err != nil {
 }
 ```
 
-With `gorm.Config{TranslateError: true}`, use `errors.Is` to check for `gorm.ErrDuplicatedKey` and `gorm.ErrForeignKeyViolated`. See [compatibility notes](compatibility-limitations.md) for driver-specific errors.
+With `gorm.Config{TranslateError: true}`, use `errors.Is` to check for `gorm.ErrDuplicatedKey` and `gorm.ErrForeignKeyViolated`. See [compatibility notes](compatibility-limitations.md) for dialect-specific errors.

@@ -1,14 +1,14 @@
 # Compatibility and limitations
 
-[Usage examples](usage.md) · [Tested SDKs](installation.md)
+[Usage examples](usage.md) · [Tested gokb drivers](installation.md)
 
 These notes apply to GORM v1.31.2 and the listed KingbaseES versions. Check each operation's error before using generated values, result rows or affected counts.
 
 ## Conflicts and generated values
 
-For a batch with `DoNothing` and a partial `RETURNING` list, the driver matches returned rows to inputs by the complete primary key. A skipped input retains its values. Scalar integer, string and composite keys are supported. A single-row batch, including the last batch of `CreateInBatches`, can use the only returned row directly. Allocating missing integer IDs can leave gaps in a sequence.
+For a batch with `DoNothing` and a partial `RETURNING` list, the dialect matches returned rows to inputs by the complete primary key. A skipped input retains its values. Scalar integer, string and composite keys are supported. A single-row batch, including the last batch of `CreateInBatches`, can use the only returned row directly. Allocating missing integer IDs can leave gaps in a sequence.
 
-- For struct slices, explicit `RETURNING *` with `DoNothing` returns the rows actually written. For map slices, the driver retains the original length, order and map references, including skipped entries.
+- For struct slices, explicit `RETURNING *` with `DoNothing` returns the rows actually written. For map slices, the dialect retains the original length, order and map references, including skipped entries.
 - Use `map[string]any`, `[]map[string]any` or pointers to those types. Named map or slice types, arrays of maps, `[]map[string]string` and slices of map pointers are unsupported for generated inserts.
 - For batched upserts of maps or conditional `DoUpdates` with `Where`, supply a model and explicit `OnConflict.Columns` when returned values must map to inputs. Use a complete, non-NULL, unique key for each row in the batch. Do not update the matching columns. A constraint name alone cannot identify the input columns.
 - A skipped parent does not automatically receive the existing row's ID. Resolve its key before writing dependent records.
@@ -57,7 +57,7 @@ err := db.Transaction(func(tx *gorm.DB) error {
 
 Qualify the table for cross-schema DDL. For example, use `db.Migrator().RenameIndex("tenant.orders", "idx_code", "idx_new")`. Keep the schema on the table, and pass unqualified index names. Index deletion and renaming fail if the index belongs to a different table or schema.
 
-For these operations and removal of a model's unique constraint, an unqualified table resolves to `CURRENT_SCHEMA()`. The driver acquires a `SHARE UPDATE EXCLUSIVE` table lock, checks the catalog and executes the DDL in the same transaction. Finish outer transactions promptly. `DryRun` can still read metadata but skips this lock and the change itself.
+For these operations and removal of a model's unique constraint, an unqualified table resolves to `CURRENT_SCHEMA()`. The dialect acquires a `SHARE UPDATE EXCLUSIVE` table lock, checks the catalog and executes the DDL in the same transaction. Finish outer transactions promptly. `DryRun` can still read metadata but skips this lock and the change itself.
 
 For an association's foreign key, the parent schema qualifies the referenced table. An unqualified child or join table uses its own default schema.
 
@@ -65,7 +65,7 @@ For an association's foreign key, the parent schema qualifies the referenced tab
 
 - Foreign keys must reference a primary or unique key. Referencing only `id` in a key on `(id, locale)` can fail with SQLSTATE `42830`. Use the whole key or enforce uniqueness on `id` if your data model allows it. `DisableForeignKeyConstraintWhenMigrating` affects new constraints and leaves existing ones in place.
 - A matching ordinary unique index can back a foreign key through `UNIQUE USING INDEX`. The columns must match in name, order and count. Predicates, expressions and prefix lengths prevent reuse. Declaring `uniqueIndex` alone does not request conversion to a constraint.
-- When adding `unique` to an existing column, the driver can reuse a single-column unique constraint or attach an eligible index. If a new constraint's name is occupied, migration returns an error. Removing `unique` only drops a single-column unique constraint with the expected GORM name on that column. Use `DropConstraint` explicitly for custom names.
+- When adding `unique` to an existing column, the dialect can reuse a single-column unique constraint or attach an eligible index. If a new constraint's name is occupied, migration returns an error. Removing `unique` only drops a single-column unique constraint with the expected GORM name on that column. Use `DropConstraint` explicitly for custom names.
 - `GetIndexes` returns names, ordered keys, primary and unique flags. `Option()` reports saved storage parameters. Query the catalogs for predicates, comments, sort direction and index methods before reconstructing DDL.
 
 ### String lengths in MySQL mode
@@ -96,7 +96,7 @@ If the application must distinguish empty strings from NULL, test `ora_input_emp
 
 ### MySQL ENUM labels
 
-With `enable_ci=on`, labels that differ only in case, such as `Alpha` and `alpha`, can conflict in the catalog. Check `errors.Is(err, kingbase.ErrEnumLabelConflict)` and inspect the underlying SDK error. Verify the server configuration with your vendor before changing the model.
+With `enable_ci=on`, labels that differ only in case, such as `Alpha` and `alpha`, can conflict in the catalog. Check `errors.Is(err, kingbase.ErrEnumLabelConflict)` and inspect the underlying gokb error. Verify the server configuration with your vendor before changing the model.
 
 ## Query construction
 
@@ -110,13 +110,13 @@ err := db.MapColumns(map[string]string{"display_value": "name"}).
     Raw("SELECT 'value' AS display_value").Scan(&result).Error
 ```
 
-If you supply `Config.Conn`, the pool remains yours to close, including after an automatic ping failure. The driver performs the initial ping unless disabled and prevents GORM from repeating it. Pass a fresh `gorm.Config` to each `gorm.Open`.
+If you supply `Config.Conn`, the pool remains yours to close, including after an automatic ping failure. The dialect performs the initial ping unless disabled and prevents GORM from repeating it. Pass a fresh `gorm.Config` to each `gorm.Open`.
 
 ### Placeholders and errors
 
 Use `kingbase.Raw`, `kingbase.Exec` and `kingbase.Expr` for templates with placeholder-like text in quoted strings, identifiers or comments. The helpers recognize doubled quotes, escape strings, q-quoted and dollar-quoted strings, line comments and nested block comments. SQL syntax still depends on the chosen server. Prefer single quotes for text and backticks for MySQL identifiers.
 
-- Bind complete input values. Ordinary GORM templates can be changed before reaching the driver. Unsafe hint or executable-comment bindings, ambiguous quoted identifiers and unterminated quotes or comments can produce `kingbase.ErrSQLCompatibility`.
+- Bind complete input values. Ordinary GORM templates can be changed before reaching the dialect. Unsafe hint or executable-comment bindings, ambiguous quoted identifiers and unterminated quotes or comments can produce `kingbase.ErrSQLCompatibility`.
 - A new template retains the model, table, context and transaction. An existing session error is preserved. Start again from an error-free session after correcting the arguments.
 - Empty templates, missing arguments, out-of-range positions, extra positional values and invalid subqueries return errors. A nil scalar may represent NULL. A nil subquery or expression pointer is invalid.
 - Check `Row().Scan` or `Row().Err()`, the second return from `Rows`, or `.Error` on operations such as `Scan`, `Find` and `Exec`. In `DryRun` inspect the built statement and error. An expression in `Where` is evaluated when the query is built.
@@ -130,7 +130,7 @@ Use the same physical connection for related operations. Initialize variables ex
 
 ## Multiple statements
 
-For parameter-free batches of `SELECT`, `VALUES` or `SHOW`, the driver executes statements in sequence, preserving empty result sets and their column metadata. It uses the current transaction or starts one to keep a single connection. Closing early still processes the remaining queries. `Row().Scan` and `Scan` read only the first result set. Check scan, iteration and close errors.
+For parameter-free batches of `SELECT`, `VALUES` or `SHOW`, the dialect executes statements in sequence, preserving empty result sets and their column metadata. It uses the current transaction or starts one to keep a single connection. Closing early still processes the remaining queries. `Row().Scan` and `Scan` read only the first result set. Check scan, iteration and close errors.
 
 Only empty fragments and ordinary comments can be skipped. A standalone number, string, hint or executable comment causes the original batch to be sent to KingbaseES for validation. For example, `SELECT 1; 123; SELECT 2` fails with SQLSTATE `42601` in both modes.
 
@@ -138,8 +138,8 @@ Batches with bindings, `WITH`, procedural blocks, transaction control and mixed 
 
 ## Procedure output and result sets
 
-The driver uses a prepared query for a single `CALL` that returns rows. Consume or close all result sets before reading OUT values or reusing the connection. The driver drains the current result before switching, including when the first result set is empty.
+The dialect uses a prepared query for a single `CALL` that returns rows. Consume or close all result sets before reading OUT values or reusing the connection. The dialect drains the current result before switching, including when the first result set is empty.
 
-Pure OUT targets of type `sql.NullInt64`, `sql.NullString`, `sql.NullBool` and `sql.NullFloat64` use a fresh receiver for each call. Results are copied after a successful `Exec` or successful result-stream closure. INOUT values, shared OUT/INOUT receivers and other destinations follow SDK behavior.
+Pure OUT targets of type `sql.NullInt64`, `sql.NullString`, `sql.NullBool` and `sql.NullFloat64` use a fresh receiver for each call. Results are copied after a successful `Exec` or successful result-stream closure. INOUT values, shared OUT/INOUT receivers and other destinations follow the behavior of the gokb driver.
 
 Direct gokb calls bypass these safeguards. When reading directly, call `Next` until it returns false before `NextResultSet`. Check `Rows.Err()` and `Rows.Close()`. See [native diagnostics](testing.md#native-gokb-diagnostics) and [procedure examples](examples/README.md#procedure-calls).

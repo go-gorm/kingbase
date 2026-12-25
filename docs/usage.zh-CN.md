@@ -4,7 +4,15 @@
 
 ## 连接并查询
 
-将程序保存为 `main.go`，设置环境变量 `KINGBASE_DSN`。示例通过只读查询检查参数绑定，并输出当前兼容模式。
+先按[安装说明](installation.zh-CN.md)在应用模块中配置 gokb 驱动。示例使用与[首页](../README.zh-CN.md#连接金仓数据库)相同的金仓方言，从环境变量读取连接串，并通过只读查询检查参数绑定。
+
+请按本地测试库修改连接参数。生产环境请按部署要求配置 TLS，并通过安全的配置渠道提供凭据。
+
+```sh
+export KINGBASE_DSN='host=127.0.0.1 port=54321 user=USER password=PASSWORD dbname=test sslmode=disable TimeZone=UTC'
+```
+
+将以下程序保存为 `main.go`。
 
 ```go
 package main
@@ -46,6 +54,13 @@ func main() {
     mode := db.Dialector.(*kingbase.Dialector).DatabaseMode()
     fmt.Printf("connected mode=%s value=%d\n", mode, value)
 }
+```
+
+执行以下命令。连接成功时，程序会输出 `connected mode=mysql value=42` 或 `connected mode=oracle value=42`。
+
+```sh
+go mod tidy
+go run .
 ```
 
 `Open` 在初始化时执行 `SHOW database_mode`。连接到不支持的模式时会返回错误。示例中的五秒超时用于限制查询时间。
@@ -170,7 +185,7 @@ func upsertEntry(db *gorm.DB, code, payload string) error {
 | 字段 | 含义 |
 | --- | --- |
 | `DSN` | 创建连接池时使用的连接串 |
-| `DriverName` | 默认值为 gokb 注册的 `kingbase` |
+| `DriverName` | 默认值为 gokb 驱动注册的 `kingbase` |
 | `Conn` | 由调用方管理的 `gorm.ConnPool` |
 | `Mode` | 默认 `ModeAuto`。显式设置 `ModeMySQL` 或 `ModeOracle` 会跳过探测，必须与实例一致 |
 | `ModeDetectionTimeout` | 非正值采用默认的五秒超时，仅用于识别模式 |

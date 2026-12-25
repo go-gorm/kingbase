@@ -2,7 +2,7 @@
 
 [Installation](installation.md) · [Example cases](examples/README.md) · [Contributing](../CONTRIBUTING.md)
 
-Run the commands from the driver checkout with the SDK for the selected server. Use a dedicated, disposable database. The integration tests create and drop objects, including the fixed schemas `gorm_kb_accept_scope_a` and `gorm_kb_accept_scope_b`. Reserve both names for the tests. Run one suite at a time per database.
+Run the commands from the dialect checkout with the gokb driver for the selected server. Use a dedicated, disposable database. The integration tests create and drop objects, including the fixed schemas `gorm_kb_accept_scope_a` and `gorm_kb_accept_scope_b`. Reserve both names for the tests. Run one suite at a time per database.
 
 ## Build and unit tests
 
@@ -16,7 +16,7 @@ TZ=UTC go test -mod=readonly -race -count=1 .
 
 ## Integration tests
 
-Follow the [source testing steps](../README.md#test-from-source) to configure the SDK and `KINGBASE_DSN` for the test database. The read-only check runs first. The regular suite runs with race detection only if the server matches the expected mode. For Oracle mode, replace `mysql` with `oracle`.
+Follow the [source testing steps](../README.md#test-from-source) to configure the gokb driver and `KINGBASE_DSN` for the test database. The read-only check runs first. The regular suite runs with race detection only if the server matches the expected mode. For Oracle mode, replace `mysql` with `oracle`.
 
 `KINGBASE_TEST_SDK_DIAGNOSTICS` is off by default. You can leave it unset. The subshell below sets it to `no` to override any diagnostics enabled in the parent shell.
 
@@ -28,9 +28,9 @@ Follow the [source testing steps](../README.md#test-from-source) to configure th
 )
 ```
 
-The required-DSN flag prevents missing connection settings from turning the entire suite into skips. Review the output for mode-specific skips. To switch modes, update the SDK replacement and DSN and rerun the checks.
+The required-DSN flag prevents missing connection settings from turning the entire suite into skips. Review the output for mode-specific skips. To switch modes, update the gokb driver path and DSN and rerun the checks.
 
-`KINGBASE_DSN` takes precedence. With it unset, the harness also accepts `KINGBASE_MYSQL_DSN` and `KINGBASE_ORACLE_DSN`. Required mode then checks that both are present. Filter subtests using `-run='/^mysql$'` or `-run='/^oracle$'` to match the SDK.
+`KINGBASE_DSN` takes precedence. With it unset, the harness also accepts `KINGBASE_MYSQL_DSN` and `KINGBASE_ORACLE_DSN`. Required mode then checks that both are present. Filter subtests using `-run='/^mysql$'` or `-run='/^oracle$'` to match the selected gokb driver.
 
 ### Check the time zone
 
@@ -58,10 +58,10 @@ TZ=UTC KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_SDK_DIAGNOSTICS=yes \
   go test -count=1 -v -run='^(TestNullableProcedureOUT|TestSDKResultSetControl)$/^(mysql|oracle)$/^(sdk-exec|jump-empty-first)$' ./integration
 ```
 
-The [tested SDKs](installation.md) fail all three checks, so `go test` exits with a nonzero status. Record these results separately. If you set `KINGBASE_TEST_SDK_DIAGNOSTICS=yes` for the full suite, any failed diagnostic causes the package to report `FAIL`.
+The [tested versions of gokb](installation.md) fail all three checks, so `go test` exits with a nonzero status. Record these results separately. If you set `KINGBASE_TEST_SDK_DIAGNOSTICS=yes` for the full suite, any failed diagnostic causes the package to report `FAIL`.
 
 ## Upstream GORM regression
 
 The [upstream suite](../integration/upstream/README.md) requires Go 1.24 or later for the GORM test module, Bash, Python 3 and `patch`. Its DDL opt-in applies only to that runner. The regular integration tests above also write data.
 
-Oracle's default empty-string handling affects some upstream assertions. Report default and connection-specific results separately. Keep the Go, SDK and server versions, compatibility mode, command, actual passes, failures and skips with each run. See the [compatibility notes](compatibility-limitations.md) and [historical validation results](release-validation.md).
+Oracle's default empty-string handling affects some upstream assertions. Report default and connection-specific results separately. Keep the Go, gokb and server versions, compatibility mode, command, actual passes, failures and skips with each run. See the [compatibility notes](compatibility-limitations.md) and [validation results](release-validation.md).

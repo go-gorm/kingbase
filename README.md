@@ -1,49 +1,51 @@
-# GORM driver for KingbaseES
+# GORM v2 dialect for KingbaseES
 
 [简体中文](README.zh-CN.md)
 
-Use GORM v2 with KingbaseES in MySQL or Oracle compatibility mode.
-The driver uses `gorm.io/gorm v1.31.2` and the `kingbase.com/gokb` SDK supplied by Kingbase.
+`gorm.io/driver/kingbase` is the GORM v2 dialect for KingbaseES in MySQL and Oracle compatibility modes. The dialect generates SQL and handles differences between modes. It connects through the Kingbase Go driver, `kingbase.com/gokb`.
 
 ## Connect to KingbaseES
 
-Choose the [SDK for your server](docs/installation.md) and extract it outside the
-project. In your application's module, point Go to the directory containing
-the SDK's `go.mod`. For a local checkout of this driver, set both paths.
+Follow the [installation guide](docs/installation.md) to configure the gokb driver for your server. The dialect detects the mode when it connects, so the same code works in both modes.
 
-```sh
-go mod edit -replace=kingbase.com/gokb=/path/to/sdk/kingbase.com/gokb
-go mod edit -replace=gorm.io/driver/kingbase=/path/to/kingbase
-```
-
-Use the same connection code for both modes.
+Save the example as `main.go` and set the port, user, password and database name for your local test database.
 
 ```go
+package main
+
 import (
+    "fmt"
+    "log"
+
     "gorm.io/driver/kingbase"
     "gorm.io/gorm"
 )
 
-func connect(dsn string) (*gorm.DB, error) {
-    return gorm.Open(kingbase.Open(dsn), &gorm.Config{})
+func main() {
+    dsn := "host=127.0.0.1 port=54321 user=USER password=PASSWORD dbname=test sslmode=disable TimeZone=UTC"
+    db, err := gorm.Open(kingbase.Open(dsn), &gorm.Config{})
+    if err != nil {
+        log.Fatal(err)
+    }
+    pool, err := db.DB()
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+    fmt.Println("connected to", db.Dialector.Name())
 }
 ```
 
-Save the [complete program](docs/usage.md#connect-and-query) as `main.go`,
-set `KINGBASE_DSN` to your connection string, then run `go mod tidy` and
-`go run .`. The program reports the detected mode and the result of a read-only query.
-
-The driver runs `SHOW database_mode` when it connects. Both SDKs use the same
-Go module path, so switching SDKs requires a rebuild.
+Run `go mod tidy` and `go run .` in the application module. A successful connection prints `connected to kingbase`. The example uses `sslmode=disable` for local testing only. For deployment, configure TLS and [read the DSN from the environment](docs/usage.md#connect-and-query) to keep credentials out of source code.
 
 ## Test from source
 
-Run these commands **from the driver repository root**. Use a disposable test database. The integration tests create and drop tables and the fixed schemas `gorm_kb_accept_scope_a` and `gorm_kb_accept_scope_b`.
+Run these commands **from the dialect repository root**. Use a disposable test database. The integration tests create and drop tables and the fixed schemas `gorm_kb_accept_scope_a` and `gorm_kb_accept_scope_b`.
 
-Replace the SDK path and connection placeholders and configure TLS for your environment. This local example uses MySQL mode. For Oracle mode, change `mysql` to `oracle`. The last command runs a read-only connection check.
+Replace the gokb driver path and connection placeholders and configure TLS for your environment. This local example uses MySQL mode. For Oracle mode, change `mysql` to `oracle`. The last command runs a read-only connection check.
 
 ```sh
-go mod edit -replace=kingbase.com/gokb=/path/to/sdk/kingbase.com/gokb
+go mod edit -replace=kingbase.com/gokb=/path/to/gokb
 go mod tidy
 export KINGBASE_DSN='host=HOST port=PORT user=USER password=PASSWORD dbname=TEST_DB sslmode=disable TimeZone=UTC'
 export TZ=UTC KINGBASE_TEST_REQUIRE_DSN=yes
@@ -62,9 +64,13 @@ go test -count=1 . && go test -count=1 -v ./integration
 
 Both commands should report `ok`. If you see `FAIL`, use the [troubleshooting guide](docs/troubleshooting.md#the-integration-package-reports-fail) to identify the failing subtest.
 
+### Upstream GORM regression
+
+`go test ./integration` checks this dialect. To exercise GORM features such as models, queries, associations and migrations on KingbaseES, run the [upstream GORM suite](integration/upstream/README.md) separately. It runs the GORM v1.31.2 core tests and the adapted database tests through this dialect on a disposable database. The [validation report](docs/release-validation.md#adapted-upstream-gorm-regression) counts top-level tests separately.
+
 ## Guides
 
-- [Installation and SDK versions](docs/installation.md)
+- [Installation and driver versions](docs/installation.md)
 - [Queries, transactions and configuration](docs/usage.md)
 - [Runnable examples](docs/examples/README.md)
 - [Compatibility and limitations](docs/compatibility-limitations.md)
@@ -73,5 +79,5 @@ Both commands should report `ok`. If you see `FAIL`, use the [troubleshooting gu
 
 ## License
 
-The driver is available under the [MIT license](LICENSE).
-Obtain the gokb SDK separately under Kingbase's terms.
+The dialect is available under the [MIT license](LICENSE).
+Obtain the gokb driver separately under Kingbase's terms.

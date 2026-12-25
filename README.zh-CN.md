@@ -1,49 +1,51 @@
-# GORM 金仓数据库驱动
+# GORM v2 金仓方言
 
 [English](README.md)
 
-本驱动支持通过 GORM v2 访问金仓数据库 KingbaseES 的 MySQL 和 Oracle 兼容模式。
-驱动依赖 `gorm.io/gorm v1.31.2` 和金仓提供的 `kingbase.com/gokb` SDK。
+`gorm.io/driver/kingbase` 是 GORM v2 的 KingbaseES 方言，支持 MySQL 和 Oracle 兼容模式。方言负责生成 SQL 和处理数据库差异，通过金仓 Go 驱动 `kingbase.com/gokb` 连接数据库。
 
 ## 连接金仓数据库
 
-根据[数据库版本选择配套 SDK](docs/installation.zh-CN.md)，解压到项目目录之外。
-在应用的模块根目录执行以下命令。第一条路径指向含有 `go.mod` 的 SDK 目录，
-第二条路径指向本地的金仓方言源码目录。
+按[安装说明](docs/installation.zh-CN.md)为应用配置与实例配套的 gokb 驱动。两种兼容模式使用相同的连接代码，方言在建连时自动识别模式。
 
-```sh
-go mod edit -replace=kingbase.com/gokb=/path/to/sdk/kingbase.com/gokb
-go mod edit -replace=gorm.io/driver/kingbase=/path/to/kingbase
-```
-
-两种兼容模式使用相同的连接方式。
+将以下示例保存为 `main.go`，根据本地测试库修改端口、用户名、密码和库名。
 
 ```go
+package main
+
 import (
+    "fmt"
+    "log"
+
     "gorm.io/driver/kingbase"
     "gorm.io/gorm"
 )
 
-func connect(dsn string) (*gorm.DB, error) {
-    return gorm.Open(kingbase.Open(dsn), &gorm.Config{})
+func main() {
+    dsn := "host=127.0.0.1 port=54321 user=USER password=PASSWORD dbname=test sslmode=disable TimeZone=UTC"
+    db, err := gorm.Open(kingbase.Open(dsn), &gorm.Config{})
+    if err != nil {
+        log.Fatal(err)
+    }
+    pool, err := db.DB()
+    if err != nil {
+        log.Fatal(err)
+    }
+    defer pool.Close()
+    fmt.Println("connected to", db.Dialector.Name())
 }
 ```
 
-将[完整示例](docs/usage.zh-CN.md#连接并查询)保存为 `main.go`，用环境变量
-`KINGBASE_DSN` 设置连接串，再依次执行 `go mod tidy` 和 `go run .`。
-程序会输出当前兼容模式和一条只读查询的结果。
-
-驱动在连接时通过 `SHOW database_mode` 识别兼容模式。
-两套 SDK 使用相同的 Go 模块路径，切换 SDK 后需重新编译应用。
+在应用模块目录执行 `go mod tidy` 和 `go run .`。连接成功时输出 `connected to kingbase`。示例中的 `sslmode=disable` 仅用于本地测试。部署时请按要求配置 TLS，并从[环境变量读取连接串](docs/usage.zh-CN.md#连接并查询)，避免将真实凭据写入源码。
 
 ## 从源码自测
 
 请在**方言源码根目录**执行以下命令。使用可清理的专用测试库，集成测试会创建和删除表以及固定模式 `gorm_kb_accept_scope_a`、`gorm_kb_accept_scope_b`。
 
-先替换 SDK 路径和连接串中的占位符，按部署要求配置 TLS。下例用于本地 MySQL 模式，测试 Oracle 模式时将 `mysql` 改为 `oracle`。最后一条命令只读检查连接。
+先替换 gokb 驱动路径和连接串中的占位符，按部署要求配置 TLS。下例用于本地 MySQL 模式，测试 Oracle 模式时将 `mysql` 改为 `oracle`。最后一条命令只读检查连接。
 
 ```sh
-go mod edit -replace=kingbase.com/gokb=/path/to/sdk/kingbase.com/gokb
+go mod edit -replace=kingbase.com/gokb=/path/to/gokb
 go mod tidy
 export KINGBASE_DSN='host=HOST port=PORT user=USER password=PASSWORD dbname=TEST_DB sslmode=disable TimeZone=UTC'
 export TZ=UTC KINGBASE_TEST_REQUIRE_DSN=yes
@@ -62,9 +64,13 @@ go test -count=1 . && go test -count=1 -v ./integration
 
 两条命令都应返回 `ok`。如出现 `FAIL`，请按[排错指南](docs/troubleshooting.zh-CN.md#集成测试最后显示-fail)定位失败子测试。
 
+### GORM 上游回归
+
+`go test ./integration` 检查本方言的行为。要验证 GORM 自身的模型、查询、关联和迁移等功能在金仓上的表现，可另行运行 [GORM 上游回归](integration/upstream/README.zh-CN.md)。它执行 GORM v1.31.2 的核心测试，并通过本方言在专用库中运行适配后的数据库测试。结果按顶层测试单独统计，见[验证记录](docs/release-validation.zh-CN.md#上游-gorm-回归)。
+
 ## 使用指南
 
-- [安装与 SDK 版本](docs/installation.zh-CN.md)
+- [安装与驱动版本](docs/installation.zh-CN.md)
 - [查询、事务与连接配置](docs/usage.zh-CN.md)
 - [可运行示例](docs/examples/README.zh-CN.md)
 - [兼容性与使用限制](docs/compatibility-limitations.zh-CN.md)
@@ -73,4 +79,4 @@ go test -count=1 . && go test -count=1 -v ./integration
 
 ## 许可证
 
-本驱动采用 [MIT 许可证](LICENSE)。gokb SDK 需另行向金仓获取，并遵守金仓的授权条款。
+本方言采用 [MIT 许可证](LICENSE)。gokb 驱动由金仓另行提供，使用时请遵守其授权条款。

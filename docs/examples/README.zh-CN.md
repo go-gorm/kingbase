@@ -2,7 +2,7 @@
 
 [安装说明](../installation.zh-CN.md) · [使用指南](../usage.zh-CN.md)
 
-在方言源码目录配置配套 SDK，将 `KINGBASE_DSN` 指向专用测试库。
+在方言源码目录配置配套的 gokb 驱动，将 `KINGBASE_DSN` 指向专用测试库。
 从仓库根目录执行以下命令，只读检查 MySQL 兼容模式的连接。
 
 ```sh

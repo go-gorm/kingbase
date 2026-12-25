@@ -2,7 +2,7 @@
 
 [安装说明](installation.zh-CN.md) · [示例清单](examples/README.zh-CN.md) · [贡献指南](../CONTRIBUTING.zh-CN.md)
 
-在方言源码根目录配置目标实例配套的 SDK。请使用允许清理的专用测试库。
+在方言源码根目录配置目标实例配套的 gokb 驱动。请使用允许清理的专用测试库。
 集成测试会创建并删除数据库对象，包括固定模式 `gorm_kb_accept_scope_a` 和 `gorm_kb_accept_scope_b`。这两个名称须预留给测试。每套数据库内依次运行各测试集。
 
 ## 构建与单元测试
@@ -17,7 +17,7 @@ TZ=UTC go test -mod=readonly -race -count=1 .
 
 ## 实库集成测试
 
-按[源码自测步骤](../README.zh-CN.md#从源码自测)配置 SDK 和专用测试库的 `KINGBASE_DSN`。以下命令先只读核对实例模式，匹配后再运行带竞态检测的常规回归。测试 Oracle 模式时将 `mysql` 改为 `oracle`。
+按[源码自测步骤](../README.zh-CN.md#从源码自测)配置 gokb 驱动和专用测试库的 `KINGBASE_DSN`。以下命令先只读核对实例模式，匹配后再运行带竞态检测的常规回归。测试 Oracle 模式时将 `mysql` 改为 `oracle`。
 
 `KINGBASE_TEST_SDK_DIAGNOSTICS` 默认关闭，可以不设。这里在子 shell 中显式设为 `no`，避免继承外层环境中开启的诊断。
 
@@ -29,10 +29,10 @@ TZ=UTC go test -mod=readonly -race -count=1 .
 )
 ```
 
-启用 `KINGBASE_TEST_REQUIRE_DSN=yes` 可以避免缺少连接配置时整组用例被跳过。查看输出时应区分模式限定的跳过项。切换模式时，更新 SDK 路径和连接串后重新执行。
+启用 `KINGBASE_TEST_REQUIRE_DSN=yes` 可以避免缺少连接配置时整组用例被跳过。查看输出时应区分模式限定的跳过项。切换模式时，更新 gokb 驱动路径和连接串后重新执行。
 
 `KINGBASE_DSN` 优先。未设置时，也可使用 `KINGBASE_MYSQL_DSN` 和 `KINGBASE_ORACLE_DSN`。
-此时若启用强制检查，两个变量都必须提供。可用 `-run='/^mysql$'` 或 `-run='/^oracle$'` 选择与 SDK 匹配的子测试。
+此时若启用强制检查，两个变量都必须提供。可用 `-run='/^mysql$'` 或 `-run='/^oracle$'` 选择与驱动匹配的子测试。
 
 ### 核对时区
 
@@ -60,10 +60,10 @@ TZ=UTC KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_SDK_DIAGNOSTICS=yes \
   go test -count=1 -v -run='^(TestNullableProcedureOUT|TestSDKResultSetControl)$/^(mysql|oracle)$/^(sdk-exec|jump-empty-first)$' ./integration
 ```
 
-[已验证的 SDK](installation.zh-CN.md) 在这三项诊断中均会失败，`go test` 返回非零退出码。请单独记录诊断结果。将 `KINGBASE_TEST_SDK_DIAGNOSTICS=yes` 用于整套测试时，任一诊断失败都会使整个包显示 `FAIL`。
+[已验证的 gokb 驱动](installation.zh-CN.md)在这三项诊断中均会失败，`go test` 返回非零退出码。请单独记录诊断结果。将 `KINGBASE_TEST_SDK_DIAGNOSTICS=yes` 用于整套测试时，任一诊断失败都会使整个包显示 `FAIL`。
 
 ## GORM 上游回归
 
 [上游回归](../integration/upstream/README.zh-CN.md)使用 GORM 的测试模块，需要 Go 1.24 或更高版本、Bash、Python 3 和 `patch`。该入口单独要求显式允许 DDL。上面的常规集成测试同样会写入数据库。
 
-Oracle 默认将空字符串转为 NULL，会影响部分上游断言。请分开记录默认设置和连接级设置的结果，并附上 Go、SDK、实例版本、兼容模式、执行命令及通过、失败和跳过数。详见[兼容性说明](compatibility-limitations.zh-CN.md)和[历史验证记录](release-validation.zh-CN.md)。
+Oracle 默认将空字符串转为 NULL，会影响部分上游断言。请分开记录默认设置和连接级设置的结果，并附上 Go、gokb、实例版本、兼容模式、执行命令及通过、失败和跳过数。详见[兼容性说明](compatibility-limitations.zh-CN.md)和[验证记录](release-validation.zh-CN.md)。
