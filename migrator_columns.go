@@ -9,6 +9,7 @@ import (
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/migrator"
+	"gorm.io/gorm/schema"
 )
 
 func (m Migrator) ColumnTypes(value interface{}) ([]gorm.ColumnType, error) {
@@ -37,11 +38,11 @@ func (m Migrator) ColumnTypes(value interface{}) ([]gorm.ColumnType, error) {
 				dataType, nullable, autoMarker string
 				length, precision, scale       sql.NullInt64
 				datetimePrecision              sql.NullInt64
-				defaultValue, comment          sql.NullString
+				defaultValue                   sql.NullString
 			)
 			if err := rows.Scan(
 				&column.NameValue, &dataType, &length, &precision, &scale,
-				&datetimePrecision, &defaultValue, &nullable, &autoMarker, &comment,
+				&datetimePrecision, &defaultValue, &nullable, &autoMarker, &column.CommentValue,
 			); err != nil {
 				return err
 			}
@@ -57,7 +58,9 @@ func (m Migrator) ColumnTypes(value interface{}) ([]gorm.ColumnType, error) {
 				column.DecimalSizeValue = datetimePrecision
 			}
 			column.NullableValue = sql.NullBool{Bool: strings.EqualFold(nullable, "YES"), Valid: nullable != ""}
-			column.CommentValue = comment
+			// A successfully read column with a NULL description has no
+			// comment. COALESCE(..., '') can still be NULL in Oracle mode.
+			column.CommentValue.Valid = true
 
 			isIdentity := strings.Contains(strings.ToLower(autoMarker), "auto_increment") ||
 				strings.EqualFold(autoMarker, "YES") || strings.Contains(strings.ToLower(defaultValue.String), "nextval(")
@@ -142,6 +145,61 @@ func (m Migrator) ColumnTypes(value interface{}) ([]gorm.ColumnType, error) {
 		return nil
 	})
 	return columnTypes, err
+}
+
+// GORM treats a comment difference as a reason to alter the entire column.
+// Compare the other attributes on a private session, leaving the cached model
+// intact. A real AlterColumn already writes the comment in its transaction.
+func (m Migrator) migrateColumnWithComment(value interface{}, field *schema.Field, column gorm.ColumnType) error {
+	current, known := column.Comment()
+	changeComment := known && !field.PrimaryKey && current != field.Comment
+	// Older releases created longtext for unsized uniqueIndex strings. A
+	// new default length must not truncate existing data during AutoMigrate.
+	keepLongText := m.dialector.DatabaseMode() == ModeMySQL && field.DataType == schema.String &&
+		field.Size == 0 && field.TagSettings["TYPE"] == "" && field.TagSettings["UNIQUEINDEX"] != "" &&
+		strings.EqualFold(column.DatabaseTypeName(), "longtext")
+	if !changeComment && !keepLongText {
+		return m.Migrator.MigrateColumn(value, field, column)
+	}
+
+	comparison := *field
+	comparison.Comment = current
+	change := &columnChange{Migrator: m}
+	if keepLongText {
+		// Keep the type for both comparison and any MODIFY triggered by a
+		// different attribute. AlterColumn otherwise re-reads the cached model.
+		comparison.DataType = "longtext"
+		change.alterType = m.DataTypeOf(&comparison)
+	}
+	base := m.Migrator
+	base.DB = m.DB.Session(&gorm.Session{})
+	base.DB.Dialector = columnChangeDialector{Dialector: m.DB.Dialector, change: change}
+	if err := base.MigrateColumn(value, &comparison, column); err != nil || change.altered || !changeComment {
+		return err
+	}
+	return m.RunWithValue(value, func(stmt *gorm.Statement) error {
+		return m.commentColumn(stmt, field)
+	})
+}
+
+// MigrateColumn resolves the migrator again through DB.Migrator(). Observe
+// that one call without duplicating GORM's type, default or uniqueness rules.
+type columnChangeDialector struct {
+	gorm.Dialector
+	change *columnChange
+}
+
+func (d columnChangeDialector) Migrator(*gorm.DB) gorm.Migrator { return d.change }
+
+type columnChange struct {
+	Migrator
+	alterType string
+	altered   bool
+}
+
+func (c *columnChange) AlterColumn(value interface{}, name string) error {
+	c.altered = true
+	return c.Migrator.alterColumn(value, name, c.alterType)
 }
 
 // V9R2 Oracle may expose built-in types as pg_catalog.varchar in

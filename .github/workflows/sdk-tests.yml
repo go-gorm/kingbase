@@ -25,6 +25,7 @@ jobs:
       TZ: UTC
       GOWORK: 'off'
       KINGBASE_TEST_REQUIRE_DSN: 'yes'
+      KINGBASE_TEST_SDK_DIAGNOSTICS: 'no'
       KINGBASE_DSN: ${{ secrets[matrix.dsn_secret] }}
       GOKB_DIR: ${{ vars[matrix.sdk_variable] }}
     steps:
@@ -47,6 +48,8 @@ jobs:
       - name: Run unit tests
         run: go test -mod=readonly -race -count=1 .
       - name: Verify server mode
-        run: go run -mod=readonly ./cmd/autodetect -expect-mode=${{ matrix.mode }}
+        env:
+          KINGBASE_TEST_EXPECT_MODE: ${{ matrix.mode }}
+        run: go test -mod=readonly -count=1 -run '^TestDatabaseMode$' ./integration
       - name: Run integration tests
         run: go test -mod=readonly -race -count=1 ./integration

@@ -1,75 +1,53 @@
 # Troubleshooting
 
-## Cannot resolve kingbase.com/gokb v0.0.0
+[Installation](installation.md) · [Usage](usage.md) · [Testing](testing.md)
 
-The SDK is supplied locally; `v0.0.0` is a replacement placeholder. Configure the
-SDK before tidy, fetching the adapter, or building. Add the replacement to the main `go.mod` in the adapter checkout or application. Setting `GOPRIVATE` alone does not provide a vendor SDK directory.
+## Go cannot resolve gorm.io/driver/kingbase
 
-## SDK replacement points at the wrong directory
+Check that your source imports `gorm.io/driver/kingbase`. Verify that the dialect module is available from your application's module root.
 
-Pass the SDK directory containing `go.mod`, with module `kingbase.com/gokb`.
-Keep it outside the public checkout. A ZIP file, archive's outer directory, or
-server executable directory is not the module root.
+```sh
+go list -m gorm.io/driver/kingbase@latest
+```
 
-## Adapter builds but the application cannot find gokb
+For `unrecognized import path` or HTTP 404 errors, check the module proxy, import path resolution and repository access. Once Go can fetch the dialect, run `go mod tidy`.
 
-Dependency modules' replacements are not inherited. Configure the SDK in the
-application's main module. A local source review needs both adapter and SDK
-replacements. See [installation](installation.md).
+## Go cannot resolve kingbase.com/gokb
 
-## Go fetches the adapter during a local review
-
-Add the local adapter replacement before tidy. Save the importing `main.go`
-first, because tidy removes unused requirements. Use the source-review flow
-until a published version actually exists.
-
-## Check the selected SDK
-
-Inspect the SDK selected by the main `go.mod` without connecting:
+`kingbase.com/gokb` is the Go driver supplied by Kingbase. Its version `v0.0.0` is a placeholder. Follow the [installation guide](installation.md) to configure the driver in the main module. Check that the target directory contains a `go.mod` declaring `module kingbase.com/gokb`. Inspect the selected driver directory with this command.
 
 ```sh
 go list -mod=readonly -m -f '{{.Dir}}' kingbase.com/gokb
 ```
 
-To change SDKs, update `replace kingbase.com/gokb` and rebuild. There are no
-mode-specific module files. `GOWORK=off` prevents ambient workspace overrides.
+If a surrounding Go workspace supplies an unexpected module path, try the command with `GOWORK=off`.
 
-## VCS-status error before the first Git commit
+## A connection fails or the mode is unexpected
 
-Add `-buildvcs=false` to the failing local build/run command, for example:
+Check the host, port, database, credentials and TLS settings. Confirm that the gokb driver matches the server version. With `KINGBASE_DSN` set, run the read-only check from the dialect repository root. For Oracle mode, change `mysql` to `oracle`.
 
 ```sh
-GOWORK=off go run -buildvcs=false ./cmd/autodetect
+KINGBASE_TEST_REQUIRE_DSN=yes KINGBASE_TEST_EXPECT_MODE=mysql \
+  go test -count=1 -v -run '^TestDatabaseMode$' ./integration
 ```
 
-This changes build metadata stamping, not SDK selection or SQL behavior.
+Explicit `ModeMySQL` and `ModeOracle` bypass detection. They leave the server configuration unchanged.
 
-## Connection fails or mode is unexpected
+## Duplicate RETURNING or get_last_insert_id errors
 
-Check instance availability, host/port, user/database/credentials, and SDK/server
-compatibility. Run `cmd/autodetect -expect-mode` for the intended mode. Explicit
-`ModeMySQL` or `ModeOracle` does not change the server's mode.
+Remove `get_last_insert_id=yes` from the MySQL DSN. The dialect generates `INSERT ... RETURNING` for identity values. If you supplied an existing pool, check the DSN used to create it.
 
-## Duplicate RETURNING or get_last_insert_id error
+## Tests exit successfully without connecting
 
-Remove an enabled `get_last_insert_id` option from MySQL DSNs. The adapter
-already uses `INSERT ... RETURNING` for generated IDs. Disabling returning in
-the adapter changes generated-field behavior.
+Use `-v` or `-json` to inspect skipped tests. Set `KINGBASE_TEST_REQUIRE_DSN=yes` and verify that the matching database subtests ran. For [negative examples](examples/README.md), check the expected failure and cleanup output.
 
-## Integration tests say ok but no server was used
+## The integration package reports FAIL
 
-Inspect skips with `-v` or `-json`. Set `KINGBASE_DSN`, enable
-`KINGBASE_TEST_REQUIRE_DSN=yes`, and configure the matching SDK as shown in
-[testing](testing.md). Missing DSNs without that flag cause skips.
+Search for `--- FAIL:` and read the assertion for the most specific failing subtest. Some tests deliberately trigger SQL errors to check error handling. The last SQL statement in the log may belong to a passing test.
 
-## Error example exits with status 1
+- For a time value mismatch, check the column type and [`session_timezone`](testing.md#check-the-time-zone) in the read-only check output.
+- If the failing path includes `sdk-exec` or `jump-empty-first`, check whether [native diagnostics](testing.md#native-gokb-diagnostics) are enabled. Run the regular suite and direct diagnostics separately.
 
-Check the expected cause in [the matrix](examples/README.md) and inspect cleanup
-output. A panic, connection failure, mode mismatch, or different error does not
-count as the expected demonstration result.
+## Empty strings, partial results or OUT values look wrong
 
-## Oracle strings, RETURNING mappings, and result streams
-
-Consult [the compatibility notes](compatibility-limitations.md) before changing
-server/session parameters, interpreting partial RETURNING results, or reading
-interleaved results on one transaction.
+Check the [compatibility notes](compatibility-limitations.md) before changing server settings. Inspect the statement error and close any active result set before reading OUT values or reusing the connection.

@@ -138,14 +138,63 @@ func TestSQLTransportProtection(t *testing.T) {
 // TestSQLBatchRecognition 检查多语句与过程体的识别。
 func TestSQLBatchRecognition(t *testing.T) {
 	for _, q := range []string{"SELECT ';' AS a; SELECT 2", "SELECT 1 /* ; */; SELECT 2 -- ;\n", "SELECT $$;$$; SELECT 2"} {
-		if got := sqlQueryBatch(q, ModeOracle); len(got) != 2 {
-			t.Fatalf("parts=%v SQL=%s", got, q)
+		if got, direct := classifySQLBatch(q, ModeOracle); len(got) != 2 || direct {
+			t.Fatalf("parts=%v direct=%t SQL=%s", got, direct, q)
 		}
 	}
-	for _, q := range []string{"SELECT 1", "SELECT 1; UPDATE items SET n=2", "CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END", "BEGIN; SELECT 1; COMMIT"} {
-		if got := sqlQueryBatch(q, ModeOracle); got != nil {
-			t.Fatalf("unsafe splitting: %s => %v", q, got)
+	for _, q := range []string{"SELECT 1", "SELECT 1; UPDATE items SET n=2", "SELECT 1; 123; UPDATE items SET n=2", "CREATE PROCEDURE p() BEGIN SELECT 1; SELECT 2; END", "BEGIN; SELECT 1; COMMIT"} {
+		if got, direct := classifySQLBatch(q, ModeOracle); got != nil || direct {
+			t.Fatalf("unexpected batch handling: %s => %v direct=%t", q, got, direct)
 		}
+	}
+}
+
+// TestSQLBatchFragments checks both the decision to split and the exact SQL retained.
+func TestSQLBatchFragments(t *testing.T) {
+	for _, mode := range []Mode{ModeMySQL, ModeOracle} {
+		t.Run(string(mode), func(t *testing.T) {
+			for _, tc := range []struct {
+				name, query string
+				want        []string
+			}{
+				{"number", "SELECT 1; 123; SELECT 2", nil},
+				{"leading", "123; SELECT 1; SELECT 2", nil},
+				{"trailing", "SELECT 1; SELECT 2; 123", nil},
+				{"literal", "SELECT 1; 'x;y'; SELECT 2", nil},
+				{"quoted-identifier", `SELECT 1; "x;y"; SELECT 2`, nil},
+				{"punctuation", "SELECT 1; +; SELECT 2", nil},
+				{"parenthesis-only", "SELECT 1; (; SELECT 2", nil},
+				{"comment-gap", "SELECT 1; /* ; */ 123 /* ; */; SELECT 2", nil},
+				{"unknown-prefix", "SELECT 1; 123 SELECT 2", nil},
+				{"non-sql-space", "SELECT 1; \u00a0; SELECT 2", nil},
+				{"vertical-tab", "SELECT 1; \v; SELECT 2", nil},
+				{"unclosed", "SELECT 1; SELECT 2; /* unfinished", nil},
+				{"block-hint", "SELECT 1; /*+ INDEX(t) */; SELECT 2", nil},
+				{"line-hint", "SELECT 1; --+ INDEX(t)\n; SELECT 2", nil},
+				{"executable", "SELECT 1; /*! SELECT 7 */; SELECT 2", nil},
+				{"mixed-dml", "SELECT 1; UPDATE t SET n=2; SELECT 2", nil},
+				{"empty-and-comments", "; ; SELECT 1;; \f /* ; */ -- ;\n; SELECT 2; /* end */", []string{"SELECT 1", "SELECT 2"}},
+				{"embedded", "/* ; */ SELECT ';'; SELECT /*+ INDEX(t) */ 2", []string{"/* ; */ SELECT ';'", "SELECT /*+ INDEX(t) */ 2"}},
+				{"leading-hint", "/*+ hint */ SELECT 1; SHOW database_mode", []string{"/*+ hint */ SELECT 1", "SHOW database_mode"}},
+				{"values", "VALUES (1); /* ; */ VALUES (2)", []string{"VALUES (1)", "/* ; */ VALUES (2)"}},
+				{"parenthesized", "SELECT 1; (SELECT 7); SELECT 2", []string{"SELECT 1", "(SELECT 7)", "SELECT 2"}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					if got := sqlQueryBatch(tc.query, mode); !reflect.DeepEqual(got, tc.want) {
+						t.Fatalf("SQL %q: got %q, want %q", tc.query, got, tc.want)
+					}
+				})
+			}
+			t.Run("hash-comment", func(t *testing.T) {
+				var want []string
+				if mode == ModeMySQL {
+					want = []string{"SELECT 1", "SELECT 2"}
+				}
+				if got := sqlQueryBatch("SELECT 1; # ;\n; SELECT 2", mode); !reflect.DeepEqual(got, want) {
+					t.Fatalf("got %q, want %q", got, want)
+				}
+			})
+		})
 	}
 }
 

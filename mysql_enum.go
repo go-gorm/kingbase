@@ -238,5 +238,5 @@ func (m Migrator) MigrateColumn(value interface{}, field *schema.Field, column g
 	}
 	// General nullability, defaults, comments, sizes and non-ENUM types keep
 	// their usual migration behavior; only label changes need special handling.
-	return m.Migrator.MigrateColumn(value, field, column)
+	return m.migrateColumnWithComment(value, field, column)
 }

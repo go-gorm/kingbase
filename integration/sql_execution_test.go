@@ -305,6 +305,118 @@ func TestSQLBatchResultSets(t *testing.T) {
 	})
 }
 
+// TestSQLBatchFragments checks that KES sees the original invalid batch before
+// the adapter exposes a row or executes either surrounding query.
+func TestSQLBatchFragments(t *testing.T) {
+	const batch = "SELECT 1; 123; SELECT 2"
+	checkSyntax := func(t *testing.T, err error, position string) {
+		t.Helper()
+		var server *gokb.Error
+		if !errors.As(err, &server) || string(server.Code) != "42601" || server.Position != position {
+			t.Fatalf("want KES 42601 at position %s, got %+v", position, err)
+		}
+		t.Logf("KES %s at position %s: %s", server.Code, server.Position, server.Message)
+	}
+	runAcceptanceModes(t, &gorm.Config{Logger: logger.Discard}, func(t *testing.T, db *gorm.DB, mode acceptanceMode) {
+		t.Run("mixed-dml", func(t *testing.T) {
+			tx := db.Begin()
+			if tx.Error != nil {
+				t.Fatal(tx.Error)
+			}
+			defer tx.Rollback()
+			if err := tx.Exec("CREATE TEMP TABLE kb_batch_dml (n integer)").Error; err != nil {
+				t.Fatal(err)
+			}
+			_, err := readSQLProbeSets(kingbase.Raw(tx, "SELECT 1; INSERT INTO kb_batch_dml VALUES (7); SELECT 2").Rows())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var count int
+			if err := tx.Raw("SELECT count(*) FROM kb_batch_dml WHERE n=7").Row().Scan(&count); err != nil || count != 1 {
+				t.Fatalf("inserted rows=%d err=%v", count, err)
+			}
+		})
+		for _, prepared := range []bool{false, true} {
+			t.Run(fmt.Sprintf("prepared=%t", prepared), func(t *testing.T) {
+				session := db.Session(&gorm.Session{PrepareStmt: prepared})
+				if prepared {
+					defer session.ConnPool.(*gorm.PreparedStmtDB).Close()
+				}
+				for _, tc := range []struct{ name, query, position string }{
+					{"standalone", "123", "1"},
+					{"number", batch, "11"},
+					{"literal", "SELECT 1; 'abc'; SELECT 2", "11"},
+					{"leading", "123; SELECT 1; SELECT 2", "1"},
+					{"trailing", "SELECT 1; SELECT 2; 123", "21"},
+					{"comment-gap", "SELECT 1; /* ; */ 123 /* ; */; SELECT 2", "19"},
+					{"non-sql-space", "SELECT 1; \u00a0; SELECT 2", "11"},
+				} {
+					t.Run(tc.name, func(t *testing.T) {
+						sets, err := readSQLProbeSets(kingbase.Raw(session, tc.query).Rows())
+						if len(sets) != 0 {
+							t.Fatalf("invalid batch exposed results: %+v, err=%v", sets, err)
+						}
+						checkSyntax(t, err, tc.position)
+					})
+				}
+				t.Run("early-close", func(t *testing.T) {
+					rows, err := session.Raw(batch).Rows()
+					if err == nil {
+						err = rows.Close()
+					}
+					checkSyntax(t, err, "11")
+				})
+				t.Run("row", func(t *testing.T) {
+					var n int
+					checkSyntax(t, kingbase.Raw(session, batch).Row().Scan(&n), "11")
+				})
+				t.Run("scan", func(t *testing.T) {
+					var n int
+					checkSyntax(t, session.Raw(batch).Scan(&n).Error, "11")
+				})
+				t.Run("empty-and-comments", func(t *testing.T) {
+					got, err := readSQLProbeSets(kingbase.Raw(session, ";; SELECT ';' AS a;; /* ; */ -- ;\n; SELECT 2 AS b; /* end */").Rows())
+					want := []sqlProbeSet{{[]string{"a"}, [][]string{{";"}}}, {[]string{"b"}, [][]string{{"2"}}}}
+					if err != nil || !reflect.DeepEqual(got, want) {
+						t.Fatalf("sets=%+v err=%v", got, err)
+					}
+				})
+				t.Run("no-partial-execution", func(t *testing.T) {
+					tx := session.Begin()
+					if tx.Error != nil {
+						t.Fatal(tx.Error)
+					}
+					defer tx.Rollback()
+					if err := tx.Exec("CREATE TEMP SEQUENCE kb_batch_probe").Error; err != nil {
+						t.Fatal(err)
+					}
+					if err := tx.SavePoint("before_batch").Error; err != nil {
+						t.Fatal(err)
+					}
+					// Sequence increments survive rollback to a savepoint.
+					const next = "SELECT nextval('kb_batch_probe')"
+					_, batchErr := readSQLProbeSets(kingbase.Raw(tx, next+"; 123; "+next).Rows())
+					if err := tx.RollbackTo("before_batch").Error; err != nil {
+						t.Fatal(err)
+					}
+					var n int
+					if err := tx.Raw(next).Row().Scan(&n); err != nil || n != 1 {
+						t.Fatalf("next value=%d, want 1, err=%v, batch error=%v", n, err, batchErr)
+					}
+					checkSyntax(t, batchErr, fmt.Sprint(len(next)+3))
+				})
+				t.Run("parenthesized", func(t *testing.T) {
+					got, err := readSQLProbeSets(kingbase.Raw(session, "SELECT 1 AS n; (SELECT 7 AS n); SELECT 2 AS n").Rows())
+					want := []sqlProbeSet{{[]string{"n"}, [][]string{{"1"}}}, {[]string{"n"}, [][]string{{"7"}}}, {[]string{"n"}, [][]string{{"2"}}}}
+					if err != nil || !reflect.DeepEqual(got, want) {
+						t.Fatalf("sets=%+v err=%v", got, err)
+					}
+				})
+			})
+		}
+	})
+}
+
 // TestSQLProcedureResultsAndOUT 检查存储过程 OUT 参数及多个结果集。
 func TestSQLProcedureResultsAndOUT(t *testing.T) {
 	runAcceptanceModes(t, &gorm.Config{Logger: logger.Discard}, func(t *testing.T, db *gorm.DB, mode acceptanceMode) {

@@ -21,6 +21,6 @@ jobs:
       - name: Check patch whitespace
         run: git diff-tree --check HEAD
       - name: Check shell syntax
-        run: bash -n scripts/run-official-gorm-tests.sh
+        run: bash -n integration/upstream/run-official-gorm-tests.sh
       - name: Test the regression result gate
-        run: python3 -m unittest discover -s scripts -p 'test_*.py'
+        run: python3 -m unittest discover -s integration/upstream -p 'test_*.py'

@@ -73,7 +73,7 @@ func (precisionV2) TableName() string { return (precisionV1{}).TableName() }
 
 // TestPrecisionMigration 检查已有列精度变化的迁移。
 func TestPrecisionMigration(t *testing.T) {
-	runAcceptanceModes(t, nil, func(t *testing.T, db *gorm.DB, _ acceptanceMode) {
+	runAcceptanceModes(t, nil, func(t *testing.T, db *gorm.DB, mode acceptanceMode) {
 		resetAcceptanceTables(t, db, &precisionV1{})
 		before := precisionV1{Name: "preserved", Amount: 9876.125, At: time.Date(2025, 1, 2, 3, 4, 5, 120000000, time.UTC)}
 		expectedAt := before.At
@@ -122,7 +122,8 @@ func TestPrecisionMigration(t *testing.T) {
 			t.Fatalf("catalog time precision=%d err=%v", datetime, err)
 		}
 		var stored precisionV2
-		if err := db.First(&stored, before.ID).Error; err != nil || stored.Name != "preserved" || stored.Amount != 9876.125 || !stored.At.Equal(expectedAt) {
+		match := mode.timeCRUDMatch("default")
+		if err := db.First(&stored, before.ID).Error; err != nil || stored.Name != "preserved" || stored.Amount != 9876.125 || !match(stored.At, expectedAt) {
 			t.Fatalf("migrated data=%#v err=%v", stored, err)
 		}
 		var statements []string

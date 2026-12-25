@@ -62,6 +62,51 @@ func TestModelDefaultTypeMapping(t *testing.T) {
 	}
 }
 
+// Check type selection before ParseIndexes populates single-column UniqueIndex.
+// Composite index fields never get that derived name.
+func TestUniqueIndexStringType(t *testing.T) {
+	type account struct {
+		Email  string  `gorm:"uniqueIndex"`
+		Phone  string  `gorm:"index:,unique"`
+		Alias  *string `gorm:"uniqueIndex:ux_alias"`
+		Code   string  `gorm:"uniqueIndex:ux_pair,priority:2"`
+		Tenant string  `gorm:"uniqueIndex:ux_pair,priority:1"`
+		Sized  string  `gorm:"uniqueIndex;size:256"`
+		Typed  string  `gorm:"type:varchar(320);uniqueIndex"`
+		Raw    string  `gorm:"type:longtext;uniqueIndex"`
+		Normal string  `gorm:"index"`
+		Unique string  `gorm:"unique"`
+		Plain  string
+	}
+	for _, mode := range []Mode{ModeMySQL, ModeOracle} {
+		t.Run(string(mode), func(t *testing.T) {
+			db, _ := openDryRun(t, mode)
+			model, err := schema.Parse(&account{}, &sync.Map{}, schema.NamingStrategy{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			indexed, sized, plain := "varchar(191)", "varchar(256)", "longtext"
+			if mode == ModeOracle {
+				indexed, sized, plain = "VARCHAR2(4000)", "VARCHAR2(256)", "VARCHAR2(4000)"
+			}
+			for _, tc := range []struct{ name, want string }{
+				{"Email", indexed}, {"Phone", indexed}, {"Alias", indexed}, {"Code", indexed}, {"Tenant", indexed},
+				{"Sized", sized}, {"Typed", "varchar(320)"}, {"Raw", "longtext"},
+				{"Normal", indexed}, {"Unique", indexed}, {"Plain", plain},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					field := model.LookUpField(tc.name)
+					got := db.Dialector.DataTypeOf(field)
+					t.Logf("tag=%q type=%s", field.Tag.Get("gorm"), got)
+					if got != tc.want || db.Migrator().FullDataTypeOf(field).SQL != tc.want {
+						t.Fatalf("got %s, want %s", got, tc.want)
+					}
+				})
+			}
+		})
+	}
+}
+
 // TestExplicitTemporalTypeTagMapping 检查显式类型标签保持原义，包括无精度 TIME 标签。
 func TestExplicitTemporalTypeTagMapping(t *testing.T) {
 	for _, typ := range []string{

@@ -115,6 +115,18 @@ func nullableProcedureDDL(mode kingbase.Mode, name string, results bool) string 
 		"IF p IS NULL THEN SET n=NULL; SET s=NULL; ELSE SET n=p+7; SET s='金仓OUT';END IF;" + result + "END;"
 }
 
+func sdkDiagnosticsEnabled() bool {
+	return os.Getenv("KINGBASE_TEST_SDK_DIAGNOSTICS") == "yes"
+}
+
+func requireSDKDiagnostic(t *testing.T) {
+	t.Helper()
+	if !sdkDiagnosticsEnabled() {
+		t.Skip("optional gokb diagnostic: set KINGBASE_TEST_SDK_DIAGNOSTICS=yes; see docs/testing.md")
+	}
+	t.Log("KINGBASE_TEST_SDK_DIAGNOSTICS=yes: testing gokb directly via database/sql, bypassing the GORM dialect")
+}
+
 // TestNullableProcedureOUT 检查可空 OUT 参数在有效值与 NULL 之间切换。
 func TestNullableProcedureOUT(t *testing.T) {
 	runAcceptanceModes(t, &gorm.Config{Logger: logger.Discard}, func(t *testing.T, db *gorm.DB, mode acceptanceMode) {
@@ -132,8 +144,8 @@ func TestNullableProcedureOUT(t *testing.T) {
 			for _, path := range []string{"gorm-exec", "sdk-exec", "gorm-rows"} {
 				for _, prepared := range []bool{false, true} {
 					t.Run(fmt.Sprintf("%s/prepared=%t", path, prepared), func(t *testing.T) {
-						if path == "sdk-exec" && os.Getenv("KINGBASE_TEST_SDK_DIAGNOSTICS") != "yes" {
-							t.Skip("native gokb diagnostic: set KINGBASE_TEST_SDK_DIAGNOSTICS=yes; see docs/testing.md")
+						if path == "sdk-exec" {
+							requireSDKDiagnostic(t)
 						}
 						number := sql.NullInt64{Int64: -999, Valid: true}
 						text := sql.NullString{String: "sentinel", Valid: true}
@@ -302,9 +314,7 @@ func TestSDKResultSetControl(t *testing.T) {
 				}
 			})
 			t.Run("jump-empty-first", func(t *testing.T) {
-				if os.Getenv("KINGBASE_TEST_SDK_DIAGNOSTICS") != "yes" {
-					t.Skip("native gokb diagnostic: set KINGBASE_TEST_SDK_DIAGNOSTICS=yes; see docs/testing.md")
-				}
+				requireSDKDiagnostic(t)
 				rows, err := stmt.QueryContext(context.Background())
 				if err != nil {
 					t.Fatal(err)

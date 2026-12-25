@@ -11,7 +11,7 @@ import (
 	kingbase "gorm.io/driver/kingbase"
 )
 
-// timeCRUDValue 按实际类型语义构造预期，时间值保留时区，TIME 字段仅比较时分秒。
+// timeCRUDValue 按列精度和两种模式的 DATE 语义构造预期值。
 func timeCRUDValue(value interface{}, precision int, kind string, mode kingbase.Mode) interface{} {
 	normalize := func(v time.Time) time.Time {
 		v = v.Truncate(time.Duration(pow10(9 - precision)))
@@ -52,8 +52,15 @@ func pow10(n int) int64 {
 	return result
 }
 
-// timeCRUDMatch 比较时间语义，避免时区对象或数据库 TIME 的占位日期造成误判。
-func timeCRUDMatch(kind string) func(interface{}, interface{}) bool {
+// timeCRUDMatch 根据列类型选择比较规则。默认列和显式 TIMESTAMP 在两种模式下语义不同。
+func (mode acceptanceMode) timeCRUDMatch(kind string) func(interface{}, interface{}) bool {
+	if kind == "default" {
+		kind = "timestamptz"
+		if mode.mode == kingbase.ModeMySQL {
+			kind = "datetime"
+		}
+	}
+	instant := kind == "timestamptz" || (kind == "timestamp" && mode.mode == kingbase.ModeMySQL)
 	return func(a, b interface{}) bool {
 		var av, bv time.Time
 		switch a := a.(type) {
@@ -74,10 +81,45 @@ func timeCRUDMatch(kind string) func(interface{}, interface{}) bool {
 		default:
 			return reflect.DeepEqual(a, b)
 		}
-		if kind == "time" {
-			return av.Hour() == bv.Hour() && av.Minute() == bv.Minute() && av.Second() == bv.Second() && av.Nanosecond() == bv.Nanosecond()
+		if instant {
+			return av.Equal(bv)
 		}
-		return av.Equal(bv)
+		// 无时区列按存储的日期和钟点比较，TIME 的占位日期不参与比较。
+		if kind != "time" && (av.Year() != bv.Year() || av.Month() != bv.Month() || av.Day() != bv.Day()) {
+			return false
+		}
+		return av.Hour() == bv.Hour() && av.Minute() == bv.Minute() &&
+			av.Second() == bv.Second() && av.Nanosecond() == bv.Nanosecond()
+	}
+}
+
+// TestTimeColumnComparison 用固定偏移量区分相同钟点和相同时间点，不依赖测试机时区。
+func TestTimeColumnComparison(t *testing.T) {
+	utc := time.Date(2024, 2, 29, 20, 14, 15, 123456000, time.UTC)
+	east := time.FixedZone("UTC+8", 8*60*60)
+	sameClock := time.Date(2024, 2, 29, 20, 14, 15, 123456000, east)
+	sameInstant := utc.In(east) // 当地日期已跨到 3 月 1 日。
+	for _, mode := range acceptanceModes {
+		for _, tc := range []struct {
+			kind    string
+			instant bool
+		}{
+			{"default", mode.mode == kingbase.ModeOracle},
+			{"timestamp", mode.mode == kingbase.ModeMySQL},
+			{"timestamptz", true},
+			{"datetime", false},
+			{"date", false},
+			{"time", false},
+		} {
+			match := mode.timeCRUDMatch(tc.kind)
+			if match(sameClock, utc) == tc.instant || match(sameInstant, utc) != tc.instant {
+				t.Errorf("%s %s: wrong time zone comparison", mode.name, tc.kind)
+			}
+			if match(utc.AddDate(0, 0, 1), utc) != (tc.kind == "time") ||
+				match(utc.Add(time.Hour), utc) || match(utc.Add(time.Microsecond), utc) {
+				t.Errorf("%s %s: wrong date, clock or precision comparison", mode.name, tc.kind)
+			}
+		}
 	}
 }
 
@@ -116,8 +158,8 @@ func TestDefaultTimeTypeCRUD(t *testing.T) {
 				variant.name = name + "/" + variant.name
 				variant.tag, variant.wantType = tag, column
 				p := actualPrecision
-				variant.normalize = func(v interface{}) interface{} { return timeCRUDValue(v, p, "timestamp", mode.mode) }
-				variant.match = timeCRUDMatch("timestamp")
+				variant.normalize = func(v interface{}) interface{} { return timeCRUDValue(v, p, "default", mode.mode) }
+				variant.match = mode.timeCRUDMatch("default")
 				cases = append(cases, variant)
 			}
 		}
@@ -132,7 +174,7 @@ func TestExplicitTimeTypeCRUD(t *testing.T) {
 		updated := time.Date(2026, 12, 2, 23, 59, 58, 321123000, time.UTC)
 		cases := []typeCRUDCase{
 			{name: "Date", tag: "type:date", initial: initial, updated: updated, wantType: "date",
-				normalize: func(v interface{}) interface{} { return timeCRUDValue(v, 0, "date", mode.mode) }, match: timeCRUDMatch("date")},
+				normalize: func(v interface{}) interface{} { return timeCRUDValue(v, 0, "date", mode.mode) }, match: mode.timeCRUDMatch("date")},
 		}
 		for _, kind := range []string{"time", "timestamp", "datetime", "timestamptz"} {
 			for _, precision := range []int{-1, 0, 3, 6} {
@@ -179,7 +221,7 @@ func TestExplicitTimeTypeCRUD(t *testing.T) {
 						variant.wantState = "42601"
 					}
 					variant.normalize = func(v interface{}) interface{} { return timeCRUDValue(v, p, kind, mode.mode) }
-					variant.match = timeCRUDMatch(kind)
+					variant.match = mode.timeCRUDMatch(kind)
 					cases = append(cases, variant)
 				}
 			}
@@ -221,7 +263,7 @@ func TestExplicitTimeTagVariantsCRUD(t *testing.T) {
 				variant.name = typ + "/" + variant.name
 				variant.tag, variant.wantType = "type:"+typ, column
 				variant.normalize = func(v interface{}) interface{} { return timeCRUDValue(v, precision, "time", mode.mode) }
-				variant.match = timeCRUDMatch("time")
+				variant.match = mode.timeCRUDMatch("time")
 				cases = append(cases, variant)
 			}
 		}
@@ -236,7 +278,7 @@ func TestTimeZoneTypeCRUD(t *testing.T) {
 		updated := time.Date(2026, 12, 2, 23, 59, 58, 321000000, time.FixedZone("UTC-5", -5*60*60))
 		return []typeCRUDCase{
 			{name: "TimestampWithTimeZone", tag: "type:timestamptz(3)", initial: initial, updated: updated,
-				wantType: "timestamp(3) with time zone", match: timeCRUDMatch("timestamp")},
+				wantType: "timestamp(3) with time zone", match: mode.timeCRUDMatch("timestamptz")},
 		}
 	})
 }

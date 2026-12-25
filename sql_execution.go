@@ -11,8 +11,8 @@ import (
 	"gorm.io/gorm"
 )
 
-// ErrSQLCompatibility reports SQL whose executable comment/hint or quoting
-// cannot be normalized without changing its meaning on the selected mode.
+// ErrSQLCompatibility reports an empty template or SQL whose executable
+// comment/hint or quoting cannot be normalized without changing its meaning.
 var ErrSQLCompatibility = errors.New("kingbase: SQL cannot be forwarded safely to gokb")
 
 func registerSQLExecutors(db *gorm.DB, mode Mode) error {
@@ -33,8 +33,21 @@ func registerSQLExecutors(db *gorm.DB, mode Mode) error {
 			return err
 		}
 	}
-	return nil
+	return db.Callback().Row().After("gorm:row").Register("kingbase:row_error", rowBuildError)
 }
+
+// RowQuery skips QueryRowContext on an earlier error or an error from
+// BuildQuerySQL. Row has no error return, so provide a scannable error row.
+// Rows/Scan already return db.Error and DryRun never produces a real row.
+func rowBuildError(db *gorm.DB) {
+	if db.DryRun || db.Error == nil {
+		return
+	}
+	if rows, _ := db.Get("rows"); rows == false {
+		db.Statement.Dest = sqlErrorRow(context.WithoutCancel(db.Statement.Context), db.Error)
+	}
+}
+
 func sqlExecutor(mode Mode, execute func(*gorm.DB)) func(*gorm.DB) {
 	return func(db *gorm.DB) {
 		if db.DryRun || db.Error != nil {
@@ -47,9 +60,6 @@ func sqlExecutor(mode Mode, execute func(*gorm.DB)) func(*gorm.DB) {
 			return
 		}
 		pool := &sqlExecutionPool{ConnPool: original, mode: mode}
-		if err, ok := db.Statement.Settings.LoadAndDelete(sqlBuildErrorKey); ok {
-			pool.bindErr, _ = err.(error)
-		}
 		db.Statement.ConnPool = pool
 		defer func() { db.Statement.ConnPool = original }()
 		execute(db)
@@ -58,94 +68,117 @@ func sqlExecutor(mode Mode, execute func(*gorm.DB)) func(*gorm.DB) {
 
 type sqlExecutionPool struct {
 	gorm.ConnPool
-	mode    Mode
-	bindErr error
+	mode Mode
 }
 
 func (p *sqlExecutionPool) GetDBConn() (*sql.DB, error) {
 	return (&gorm.DB{Config: &gorm.Config{ConnPool: p.ConnPool}}).DB()
 }
-func (p *sqlExecutionPool) ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
-	if p.bindErr != nil {
-		return nil, p.bindErr
+
+// gokb counts @ even in a prepared statement with no arguments. Choose
+// the direct path before execution, keeping the caller's connection or
+// transaction. CALL result streams still require a prepared statement.
+func (p *sqlExecutionPool) transport(query string, args []interface{}, prepareCall bool) (gorm.ConnPool, string, []interface{}, error) {
+	q, values, err := executionSQL(query, args, p.mode)
+	if err != nil {
+		return nil, "", nil, err
 	}
-	q, v, err := executionSQL(query, args, p.mode)
+	pool := p.ConnPool
+	if len(values) == 0 && !prepareCall && p.mode == ModeMySQL && isPreparedSQLPool(pool) && strings.Contains(q, "@") {
+		for _, t := range sqlTokens(q, ModeMySQL) {
+			if t.kind == sqlMySQLVariable {
+				pool = directSQLPool(pool)
+				break
+			}
+		}
+	}
+	if len(values) == 0 && (isPreparedSQLPool(pool) || prepareCall) {
+		q, err = sdkSafeSQL(q, p.mode)
+	}
+	return pool, q, values, err
+}
+
+func (p *sqlExecutionPool) ExecContext(ctx context.Context, query string, args ...interface{}) (sql.Result, error) {
+	pool, q, v, err := p.transport(query, args, false)
 	if err != nil {
 		return nil, err
 	}
-	if isPreparedSQLPool(p.ConnPool) {
-		q, err = sdkSafeSQL(q, p.mode)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if len(v) == 0 || sqlFirstWord(query, p.mode) != "CALL" {
-		return p.ConnPool.ExecContext(ctx, q, v...)
+		return pool.ExecContext(ctx, q, v...)
 	}
 	v, publish := stageProcedureOutputs(v)
-	result, err := p.ConnPool.ExecContext(ctx, q, v...)
+	result, err := pool.ExecContext(ctx, q, v...)
 	if err == nil && publish != nil {
 		publish()
 	}
 	return result, err
 }
+
+// gokb marks a statement as sent before KES accepts the parse. Reusing it
+// after a syntax error would report a missing statement instead. Select the
+// original connection or transaction on a per-query copy, never retry SQL.
+func (p *sqlExecutionPool) queryPlan(query string, args []interface{}) (*sqlExecutionPool, []string) {
+	if len(args) != 0 {
+		return p, nil
+	}
+	if !isPreparedSQLPool(p.ConnPool) {
+		return p, sqlQueryBatch(query, p.mode)
+	}
+	parts, direct := classifySQLBatch(query, p.mode)
+	if direct {
+		return &sqlExecutionPool{ConnPool: directSQLPool(p.ConnPool), mode: p.mode}, nil
+	}
+	return p, parts
+}
+
+func directSQLPool(pool gorm.ConnPool) gorm.ConnPool {
+	switch prepared := pool.(type) {
+	case *gorm.PreparedStmtTX:
+		return prepared.Tx
+	case *gorm.PreparedStmtDB:
+		return prepared.ConnPool
+	default:
+		return pool
+	}
+}
+
 func (p *sqlExecutionPool) QueryContext(ctx context.Context, query string, args ...interface{}) (*sql.Rows, error) {
-	if p.bindErr != nil {
-		return nil, p.bindErr
+	p, parts := p.queryPlan(query, args)
+	if len(parts) > 1 {
+		return queryBatchRows(ctx, p.ConnPool, parts, p.mode)
 	}
-	if len(args) == 0 {
-		if parts := sqlQueryBatch(query, p.mode); len(parts) > 1 {
-			return queryBatchRows(ctx, p.ConnPool, parts, p.mode)
-		}
-	}
-	q, v, err := executionSQL(query, args, p.mode)
+	isCall := sqlFirstWord(query, p.mode) == "CALL"
+	pool, q, v, err := p.transport(query, args, isCall)
 	if err != nil {
 		return nil, err
 	}
-	isCall := sqlFirstWord(query, p.mode) == "CALL"
-	if isPreparedSQLPool(p.ConnPool) || isCall {
-		q, err = sdkSafeSQL(q, p.mode)
-		if err != nil {
-			return nil, err
-		}
-	}
 	if isCall {
-		stream, err := callSQLStream(ctx, p.ConnPool, q, v)
+		stream, err := callSQLStream(ctx, pool, q, v)
 		if err != nil {
 			return nil, err
 		}
 		return exposeSQLRows(ctx, stream)
 	}
-	return p.ConnPool.QueryContext(ctx, q, v...)
+	return pool.QueryContext(ctx, q, v...)
 }
 func (p *sqlExecutionPool) QueryRowContext(ctx context.Context, query string, args ...interface{}) *sql.Row {
-	if p.bindErr != nil {
-		return sqlErrorRow(ctx, p.bindErr)
+	p, parts := p.queryPlan(query, args)
+	if len(parts) > 1 {
+		return queryBatchRow(ctx, p.ConnPool, parts, p.mode)
 	}
-	if len(args) == 0 {
-		if parts := sqlQueryBatch(query, p.mode); len(parts) > 1 {
-			return queryBatchRow(ctx, p.ConnPool, parts, p.mode)
-		}
-	}
-	q, v, err := executionSQL(query, args, p.mode)
+	isCall := sqlFirstWord(query, p.mode) == "CALL"
+	pool, q, v, err := p.transport(query, args, isCall)
 	if err != nil {
 		return sqlErrorRow(ctx, err)
 	}
-	isCall := sqlFirstWord(query, p.mode) == "CALL"
-	if isPreparedSQLPool(p.ConnPool) || isCall {
-		q, err = sdkSafeSQL(q, p.mode)
-		if err != nil {
-			return sqlErrorRow(ctx, err)
-		}
-	}
 	if isCall {
-		stream, err := callSQLStream(ctx, p.ConnPool, q, v)
+		stream, err := callSQLStream(ctx, pool, q, v)
 		if err != nil {
 			return sqlErrorRow(ctx, err)
 		}
 		return exposeSQLRow(ctx, stream)
 	}
-	return p.ConnPool.QueryRowContext(ctx, q, v...)
+	return pool.QueryRowContext(ctx, q, v...)
 }
 func isPreparedSQLPool(pool gorm.ConnPool) bool {
 	switch pool.(type) {
@@ -172,14 +205,9 @@ func executionSQL(query string, args []interface{}, mode Mode) (string, []interf
 	var err error
 	if mode == ModeOracle {
 		query, args, err = oracleNamedQuery(query, args)
-	} else if len(args) > 0 {
-		var binds []oracleBind
-		for _, t := range sqlTokens(query, mode) {
-			if t.kind == sqlBind {
-				binds = append(binds, oracleBind{start: t.start, end: t.end, name: t.name, ordinal: t.ordinal})
-			}
-		}
-		args, err = mysqlSQLBindValues(binds, args)
+	} else if len(args) > 0 || strings.Contains(query, ":") {
+		var binds []sqlToken
+		binds, args, err = mysqlSQLBindings(query, args)
 		if err == nil {
 			var out strings.Builder
 			start := 0
@@ -201,11 +229,21 @@ func executionSQL(query string, args []interface{}, mode Mode) (string, []interf
 	query, err = sdkSafeSQL(query, mode)
 	return query, args, err
 }
-func mysqlSQLBindValues(binds []oracleBind, args []interface{}) ([]interface{}, error) {
+
+// Execution and Explain use exactly the same marker positions and values.
+// Only execution applies gokb transport restrictions to the remaining SQL.
+func mysqlSQLBindings(query string, args []interface{}) ([]sqlToken, []interface{}, error) {
 	named := map[string]interface{}{}
 	for _, v := range args {
 		if n, ok := v.(sql.NamedArg); ok && n.Name != "" {
 			named[n.Name] = n.Value
+		}
+	}
+	tokens := sqlTokens(query, ModeMySQL)
+	binds := tokens[:0]
+	for _, t := range tokens {
+		if t.isBind(named) {
+			binds = append(binds, t)
 		}
 	}
 	used := make([]bool, len(args))
@@ -215,7 +253,7 @@ func mysqlSQLBindValues(binds []oracleBind, args []interface{}) ([]interface{}, 
 		if b.name != "" {
 			v, ok := named[b.name]
 			if !ok {
-				return nil, fmt.Errorf("kingbase: missing MySQL bind %q", b.name)
+				return nil, nil, fmt.Errorf("kingbase: missing MySQL bind %q", b.name)
 			}
 			values[i] = v
 			continue
@@ -232,12 +270,12 @@ func mysqlSQLBindValues(binds []oracleBind, args []interface{}) ([]interface{}, 
 			next++
 		}
 		if index < 0 || index >= len(args) {
-			return nil, fmt.Errorf("kingbase: missing MySQL bind argument")
+			return nil, nil, fmt.Errorf("kingbase: missing MySQL bind argument")
 		}
 		v := args[index]
 		if n, ok := v.(sql.NamedArg); ok {
 			if n.Name != "" {
-				return nil, fmt.Errorf("kingbase: invalid positional MySQL bind")
+				return nil, nil, fmt.Errorf("kingbase: invalid positional MySQL bind")
 			}
 			v = n.Value
 		}
@@ -249,10 +287,10 @@ func mysqlSQLBindValues(binds []oracleBind, args []interface{}) ([]interface{}, 
 			continue
 		}
 		if !used[i] {
-			return nil, fmt.Errorf("kingbase: unused MySQL bind argument %d", i+1)
+			return nil, nil, fmt.Errorf("kingbase: unused MySQL bind argument %d", i+1)
 		}
 	}
-	return values, nil
+	return binds, values, nil
 }
 
 // Only the transport SQL is normalized. Statement.SQL/logs retain the original
@@ -270,9 +308,10 @@ func sdkSafeSQL(query string, mode Mode) (string, error) {
 		change := false
 		raw := query[t.start:t.end]
 		switch t.kind {
+		case sqlMySQLVariable:
+			return "", fmt.Errorf("%w: gokb would interpret a MySQL variable as a parameter; use a separate unbound statement on the same connection", ErrSQLCompatibility)
 		case sqlComment:
-			hint := strings.HasPrefix(raw, "/*+") || strings.HasPrefix(raw, "/*!") || strings.HasPrefix(raw, "--+")
-			if hint {
+			if sqlDirectiveComment(raw) {
 				if strings.ContainsAny(raw, "?:@$'") {
 					return "", fmt.Errorf("%w: bind-like text in an executable comment or optimizer hint", ErrSQLCompatibility)
 				}

@@ -10,140 +10,187 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// GORM v1.31.1 Scan accepts *[]map, but attempts to scan each RETURNING
-// scalar directly into a map when Dest is []map. Adapt only the create step,
-// then restore Dest before associations/hooks. Maps retain their original
-// identity; CreateInBatches also reaches this path with value subslices.
-func createWithMapReturning(config *callbacks.Config) func(*gorm.DB) {
-	create := callbacks.Create(config)
-	ordinaryCreate := create
-	create = func(db *gorm.DB) {
-		if !createCountedDoNothing(db) {
-			ordinaryCreate(db)
+// ConvertToCreateValues uses an exact type switch for maps. Anything else
+// in a slice is treated as a struct and accessed with reflect.Value.Field.
+// Prebuilt SQL skips conversion and can still scan into compatible typed maps.
+func validateCreateMapInput(db *gorm.DB) {
+	stmt := db.Statement
+	if db.Error != nil || stmt.SQL.Len() != 0 || !stmt.ReflectValue.IsValid() {
+		return
+	}
+	switch stmt.Dest.(type) {
+	case map[string]interface{}, *map[string]interface{}, []map[string]interface{}, *[]map[string]interface{}:
+		return
+	}
+	typ := stmt.ReflectValue.Type()
+	if typ.Kind() == reflect.Slice || typ.Kind() == reflect.Array {
+		typ = typ.Elem()
+		if typ.Kind() == reflect.Ptr {
+			typ = typ.Elem()
 		}
 	}
-	return func(db *gorm.DB) {
-		var input []map[string]interface{}
-		switch dest := db.Statement.Dest.(type) {
-		case []map[string]interface{}:
-			input = dest
-		case *[]map[string]interface{}:
-			if dest == nil {
-				create(db)
-				return
-			}
-			input = *dest
-		default:
-			create(db)
-			return
-		}
-		// Scan appends result maps. A batch subslice can share spare capacity
-		// with the next batch; never let those appends overwrite future input.
-		batch := append([]map[string]interface{}(nil), input...)
-		original := db.Statement.Dest
-		db.Statement.Dest = &batch
-		defer func() {
-			db.Statement.Dest = original
-			if dest, ok := original.(*[]map[string]interface{}); ok {
-				*dest = batch
-			}
-		}()
-		create(db)
-		mergeMapReturning(db)
+	if typ.Kind() == reflect.Map {
+		db.AddError(fmt.Errorf("%w: cannot build INSERT from %T; use map[string]any or []map[string]any", ErrReturningMapping, stmt.Dest))
 	}
 }
 
-// Count real RETURNING rows separately from GORM v1.31.1's destination cursor.
-// ScanOnConflictDoNothing advances RowsAffected when skipping caller-owned IDs;
-// those cursor increments must not become affected database rows. Keep GORM's
-// field scanning and statement construction, including hooks/default values.
-func createCountedDoNothing(db *gorm.DB) bool {
-	conflict, ok := db.Statement.Clauses["ON CONFLICT"].Expression.(clause.OnConflict)
-	if !ok || !conflict.DoNothing || db.DryRun || db.Error != nil {
+// GORM appends RETURNING rows to a map slice. Keep that temporary slice
+// private: CreateInBatches copies every element of Dest into the caller.
+func createWithMapReturning(config *callbacks.Config) func(*gorm.DB) {
+	ordinaryCreate := callbacks.Create(config)
+	return func(db *gorm.DB) {
+		if db.Error != nil || createConflictReturning(db) {
+			return
+		}
+		original := db.Statement.Dest
+		var input []map[string]interface{}
+		switch dest := original.(type) {
+		case []map[string]interface{}:
+			input = dest
+		case *[]map[string]interface{}:
+			input = *dest
+		default:
+			ordinaryCreate(db)
+			return
+		}
+		// Cap the slice at the batch boundary so Scan cannot append into
+		// the next batch, even when the caller supplied spare capacity.
+		batch := input[:len(input):len(input)]
+		db.Statement.Dest = &batch
+		defer func() { db.Statement.Dest = original }()
+		ordinaryCreate(db)
+		mergeMapReturning(db)
+		copy(input, batch) // also propagate initialization of nil maps
+	}
+}
+
+func returningAll(returning clause.Returning) bool {
+	return len(returning.Columns) == 0 || (len(returning.Columns) == 1 && returning.Columns[0].Name == "*")
+}
+
+// DO NOTHING and conditional updates may return only a subset of the input.
+// Map batches also need an explicit destination for each returned row, even
+// for unconditional updates. Count actual rows separately from GORM's cursor.
+func createConflictReturning(db *gorm.DB) bool {
+	stmt := db.Statement
+	conflict, ok := stmt.Clauses["ON CONFLICT"].Expression.(clause.OnConflict)
+	if !ok || db.DryRun {
 		return false
 	}
-	// Use the public standard value converter, then build exactly once.
-	// Rebuilding an already rendered VALUES clause would invoke user
-	// GormValue expressions twice and could change their values or effects.
-	if db.Statement.Schema != nil {
-		if !db.Statement.Unscoped {
-			for _, c := range db.Statement.Schema.CreateClauses {
-				db.Statement.AddClause(c)
-			}
-		}
-		if _, exists := db.Statement.Clauses["RETURNING"]; !exists {
-			var columns []clause.Column
-			for _, field := range db.Statement.Schema.FieldsWithDefaultDBValue {
-				if field.Readable {
-					columns = append(columns, clause.Column{Name: field.DBName})
-				}
-			}
-			if len(columns) > 0 {
-				db.Statement.AddClause(clause.Returning{Columns: columns})
-			}
-		}
-	}
-	if db.Error != nil {
-		return true
-	}
-	returning, ok := db.Statement.Clauses["RETURNING"].Expression.(clause.Returning)
-	if !ok {
+	input := stmt.ReflectValue
+	batch := input.Kind() == reflect.Slice || input.Kind() == reflect.Array
+	maps := batch && input.Len() > 0 && reflect.Indirect(input.Index(0)).Kind() == reflect.Map
+	conditional := batch && len(conflict.Where.Exprs) > 0
+	// Save on a slice requests UpdateAll. Only ConvertToCreateValues knows
+	// whether any selected columns can actually be updated.
+	maySkip := batch && conflict.UpdateAll && stmt.SQL.Len() == 0
+	if !conflict.DoNothing && !maps && !conditional && !maySkip {
 		return false
 	}
-	originalReturning := db.Statement.Clauses["RETURNING"]
-	kind := db.Statement.ReflectValue.Kind()
-	if len(returning.Columns) > 0 && !(len(returning.Columns) == 1 && returning.Columns[0].Name == "*") &&
-		(kind == reflect.Slice || kind == reflect.Array) && db.Statement.ReflectValue.Len() > 0 {
-		if db.AddError(validateConflictReturningInput(db.Statement.ReflectValue, db.Statement.Schema)) != nil {
+	// Delegate before touching the statement. A field's create clause may
+	// itself supply RETURNING, so its presence precludes an early decision.
+	_, explicit := stmt.Clauses["RETURNING"]
+	hasDefaults := stmt.Schema != nil && len(stmt.Schema.FieldsWithDefaultDBValue) > 0
+	hasCreateClauses := stmt.Schema != nil && !stmt.Unscoped && len(stmt.Schema.CreateClauses) > 0
+	if !explicit && !hasDefaults && !hasCreateClauses {
+		return false
+	}
+	if hasCreateClauses {
+		for _, c := range stmt.Schema.CreateClauses {
+			stmt.AddClause(c)
+		}
+		if db.Error != nil {
 			return true
 		}
 	}
-	if db.Statement.SQL.Len() > 0 && len(returning.Columns) > 0 &&
-		!(len(returning.Columns) == 1 && returning.Columns[0].Name == "*") &&
-		(kind == reflect.Slice || kind == reflect.Array) && db.Statement.ReflectValue.Len() > 1 {
-		db.AddError(fmt.Errorf("%w: prebuilt batch SQL requires an independent result destination", ErrReturningMapping))
+	if _, exists := stmt.Clauses["RETURNING"]; !exists && stmt.Schema != nil {
+		var columns []clause.Column
+		for _, field := range stmt.Schema.FieldsWithDefaultDBValue {
+			if field.Readable {
+				columns = append(columns, clause.Column{Name: field.DBName})
+			}
+		}
+		if len(columns) > 0 {
+			stmt.AddClause(clause.Returning{Columns: columns})
+		}
+	}
+	ret, hasReturning := stmt.Clauses["RETURNING"]
+	returning, _ := ret.Expression.(clause.Returning)
+	prebuilt := stmt.SQL.Len() > 0
+	// Keep the early input check for known partial results, before GORM
+	// accesses model fields. Ordinary UpdateAll may still update every row.
+	needsMatch := func(c clause.OnConflict) bool {
+		if !hasReturning || !batch || input.Len() == 0 {
+			return false
+		}
+		if maps {
+			return true
+		}
+		if c.DoNothing {
+			return !returningAll(returning)
+		}
+		return conditional
+	}
+	checked := needsMatch(conflict)
+	if checked && db.AddError(validateConflictReturningInput(input, stmt.Schema)) != nil {
 		return true
+	}
+	// Convert and build only once: user GormValue expressions may have effects.
+	if !prebuilt {
+		stmt.AddClauseIfNotExists(clause.Insert{})
+		stmt.AddClause(callbacks.ConvertToCreateValues(stmt))
+		if db.Error != nil {
+			return true
+		}
+		conflict, _ = stmt.Clauses["ON CONFLICT"].Expression.(clause.OnConflict)
 	}
 	var plan *conflictIdentityPlan
-	var err error
-	if db.Statement.SQL.Len() == 0 {
-		db.Statement.AddClauseIfNotExists(clause.Insert{})
-		db.Statement.AddClause(callbacks.ConvertToCreateValues(db.Statement))
-		if db.Error != nil {
+	if needsMatch(conflict) {
+		if !checked && db.AddError(validateConflictReturningInput(input, stmt.Schema)) != nil {
 			return true
 		}
-		plan, err = planConflictIdentities(db, returning)
-		if db.AddError(err) != nil {
+		if prebuilt && input.Len() > 1 {
+			db.AddError(fmt.Errorf("%w: prebuilt batch SQL requires an independent result destination", ErrReturningMapping))
 			return true
 		}
-		if plan != nil {
-			defer func() { db.Statement.Clauses["RETURNING"] = originalReturning }()
-		}
-		db.Statement.Build(db.Statement.BuildClauses...)
-		if db.Error != nil {
-			return true
-		}
-	} else {
-		// Prebuilt single-input SQL needs the same unambiguous destination
-		// scan. Partial multi-input SQL was rejected above before execution.
+		originalReturning := stmt.Clauses["RETURNING"]
+		defer func() { stmt.Clauses["RETURNING"] = originalReturning }()
+		var err error
 		plan, err = planConflictIdentities(db, returning)
 		if db.AddError(err) != nil {
 			return true
 		}
 	}
-	rows, err := db.Statement.ConnPool.QueryContext(db.Statement.Context, db.Statement.SQL.String(), db.Statement.Vars...)
+	if !prebuilt {
+		stmt.Build(stmt.BuildClauses...)
+		if db.Error != nil {
+			return true
+		}
+	}
+	if !hasReturning {
+		// Re-entering callbacks.Create would apply model clauses a second
+		// time. RawExec runs the built INSERT and fills RowsAffected/WithResult.
+		callbacks.RawExec(db)
+		return true
+	}
+	rows, err := stmt.ConnPool.QueryContext(stmt.Context, stmt.SQL.String(), stmt.Vars...)
 	if db.AddError(err) != nil {
 		return true
 	}
 	defer rows.Close()
 	counted := &countedReturningRows{Rows: rows}
-	mode := gorm.ScanOnConflictDoNothing
-	if len(returning.Columns) > 0 && !(len(returning.Columns) == 1 && returning.Columns[0].Name == "*") {
-		mode |= gorm.ScanUpdate
-	}
 	if plan != nil {
 		plan.scan(counted, db)
 	} else {
+		// Real UpdateAll updates in place, including RETURNING *. A struct
+		// DO NOTHING RETURNING * instead yields the returned subset.
+		mode := gorm.ScanUpdate
+		if conflict.DoNothing {
+			mode = gorm.ScanOnConflictDoNothing
+			if !returningAll(returning) {
+				mode |= gorm.ScanUpdate
+			}
+		}
 		gorm.Scan(counted, db, mode)
 	}
 	// Scan may stop once all destinations have nonzero IDs. Consume the
@@ -152,11 +199,36 @@ func createCountedDoNothing(db *gorm.DB) bool {
 	}
 	db.AddError(counted.Err())
 	db.AddError(counted.Close())
-	db.RowsAffected = counted.count
-	if db.Statement.Result != nil {
-		db.Statement.Result.RowsAffected = db.RowsAffected
-	}
+	recordConflictRows(db, counted.count, batch)
 	return true
+}
+
+func recordConflictRows(db *gorm.DB, count int64, batch bool) {
+	db.RowsAffected = count
+	result := db.Statement.Result
+	if result == nil {
+		return
+	}
+	if !batch {
+		result.RowsAffected = count
+		return
+	}
+	// WithResult resets once per operation. CreateInBatches shares it across
+	// sub-statements, including a final all-skipped batch.
+	result.RowsAffected += count
+	// Inside an existing transaction GORM ignores the failed nested Begin,
+	// but its temporary error also reached the shared result. Never clear
+	// a real execution, scan or close error.
+	if db.Error != nil || db.SkipDefaultTransaction || result.Error != gorm.ErrInvalidTransaction {
+		return
+	}
+	pool := db.Statement.ConnPool
+	if wrapped, ok := pool.(*sqlExecutionPool); ok {
+		pool = wrapped.ConnPool
+	}
+	if _, inTx := pool.(gorm.TxCommitter); inTx {
+		result.Error = nil
+	}
 }
 
 type countedReturningRows struct {
@@ -182,7 +254,7 @@ func (rows *countedReturningRows) Next() bool {
 	return false
 }
 
-// mergeMapReturning repairs GORM v1.31.1's *[]map scan shape for ordinary
+// mergeMapReturning repairs GORM's *[]map scan shape for ordinary
 // INSERT ... RETURNING: Scan appends result-only maps after the input maps.
 // Row order is usable only when every inserted input returned one result, so
 // conflict clauses are deliberately excluded.

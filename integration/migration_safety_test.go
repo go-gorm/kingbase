@@ -25,7 +25,8 @@ func (migrationGuardBase) TableName() string { return "gorm_kb_accept_migration_
 type migrationGuardUpgrade struct {
 	ID   uint   `gorm:"primaryKey"`
 	Code string `gorm:"size:64;unique"`
-	Name string `gorm:"size:64;index:idx_kb_migration_guard_name"`
+	// Exercise HasConstraint explicitly, even when Name has no UNIQUE to remove.
+	Name string `gorm:"size:64;index:idx_kb_migration_guard_name;check:chk_kb_guard_name,name IS NOT NULL"`
 }
 
 // TableName 返回该测试模型使用的固定表名。

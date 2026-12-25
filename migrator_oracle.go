@@ -34,5 +34,5 @@ func (m Migrator) migrateOracleColumn(value interface{}, field *schema.Field, co
 			field = &comparison
 		}
 	}
-	return m.Migrator.MigrateColumn(value, field, column)
+	return m.migrateColumnWithComment(value, field, column)
 }

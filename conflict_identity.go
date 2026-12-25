@@ -47,36 +47,62 @@ func validateConflictReturningInput(input reflect.Value, model *schema.Schema) e
 	return nil
 }
 
-// Match each actual returned primary-key tuple to its original input. Missing
-// ordinary integer identities are reserved before the single bulk INSERT;
-// skipped caller objects keep their old IDs and sequence gaps remain normal.
+// In an upsert, an existing row may have a different primary key from the
+// proposed insert. Only explicit, unchanged conflict columns identify both.
+// The database checks that ON CONFLICT has a matching unique index.
+func conflictUpdateFields(model *schema.Schema, conflict clause.OnConflict) ([]*schema.Field, error) {
+	if len(conflict.Columns) == 0 || conflict.OnConstraint != "" {
+		return nil, fmt.Errorf("%w: batch updates require explicit conflict columns", ErrReturningMapping)
+	}
+	fields := make([]*schema.Field, 0, len(conflict.Columns))
+	for _, column := range conflict.Columns {
+		field := model.FieldsByDBName[column.Name]
+		if field == nil || column.Raw || column.Table != "" || column.Alias != "" {
+			return nil, fmt.Errorf("%w: unknown or computed conflict column %q", ErrReturningMapping, column.Name)
+		}
+		for _, assignment := range conflict.DoUpdates {
+			target := assignment.Column
+			if target.Raw || model.FieldsByDBName[target.Name] == nil || strings.EqualFold(target.Name, field.DBName) {
+				return nil, fmt.Errorf("%w: update may change conflict column %q", ErrReturningMapping, column.Name)
+			}
+		}
+		fields = append(fields, field)
+	}
+	return fields, nil
+}
+
+// Match actual returned rows to their inputs. Only DO NOTHING may reserve
+// missing integer identities: a skipped row will never return its old ID.
 func planConflictIdentities(db *gorm.DB, returning clause.Returning) (*conflictIdentityPlan, error) {
 	stmt := db.Statement
-	if len(returning.Columns) == 0 || (len(returning.Columns) == 1 && returning.Columns[0].Name == "*") {
-		return nil, nil
-	}
 	input := stmt.ReflectValue
-	if input.Kind() != reflect.Slice && input.Kind() != reflect.Array {
-		return nil, nil
-	}
-	if input.Len() == 0 {
-		return nil, nil
-	}
-	if reflect.Indirect(input.Index(0)).Kind() == reflect.Map {
-		input = reflect.Indirect(reflect.ValueOf(stmt.Dest))
-	}
 	// A returned row from a single input has an unambiguous destination.
 	// Do not use ScanOnConflictDoNothing's nonzero-field heuristic or append
 	// result-only maps, and do not require a knowable/generated primary key.
 	if input.Len() == 1 {
 		return &conflictIdentityPlan{input: input, returning: returning, columns: len(returning.Columns), single: true}, nil
 	}
-	if stmt.Schema == nil || len(stmt.Schema.PrimaryFields) == 0 {
+	if stmt.Schema == nil {
+		return nil, fmt.Errorf("%w: a model is required", ErrReturningMapping)
+	}
+	// ConvertToCreateValues may have expanded UpdateAll into assignments.
+	conflict, ok := stmt.Clauses["ON CONFLICT"].Expression.(clause.OnConflict)
+	if !ok {
+		return nil, fmt.Errorf("%w: missing conflict policy", ErrReturningMapping)
+	}
+	fields := stmt.Schema.PrimaryFields
+	if !conflict.DoNothing {
+		var err error
+		fields, err = conflictUpdateFields(stmt.Schema, conflict)
+		if err != nil {
+			return nil, err
+		}
+	} else if len(fields) == 0 {
 		return nil, fmt.Errorf("%w: a primary key is required", ErrReturningMapping)
 	}
 	for _, column := range returning.Columns {
 		name := strings.TrimSpace(column.Name)
-		if name == "*" || strings.HasSuffix(name, ".*") {
+		if !returningAll(returning) && (name == "*" || strings.HasSuffix(name, ".*")) {
 			return nil, fmt.Errorf("%w: mixed wildcard RETURNING", ErrReturningMapping)
 		}
 	}
@@ -84,11 +110,15 @@ func planConflictIdentities(db *gorm.DB, returning clause.Returning) (*conflictI
 	if !ok || len(values.Values) != input.Len() {
 		return nil, fmt.Errorf("%w: input and VALUES differ", ErrReturningMapping)
 	}
+	// Preserve the empty-batch rejection in valuesClauseBuilder. Reserving
+	// identities for RETURNING * would otherwise manufacture an insert column.
+	if returningAll(returning) && len(values.Columns) == 0 {
+		return nil, fmt.Errorf("%w: batch RETURNING * requires an insert column", gorm.ErrInvalidData)
+	}
 	copyValues := clause.Values{Columns: append([]clause.Column(nil), values.Columns...), Values: make([][]interface{}, len(values.Values))}
 	for i, row := range values.Values {
 		copyValues.Values[i] = append([]interface{}(nil), row...)
 	}
-	fields := stmt.Schema.PrimaryFields
 	keys := make([][]interface{}, input.Len())
 	for i := range keys {
 		keys[i] = make([]interface{}, len(fields))
@@ -105,6 +135,9 @@ func planConflictIdentities(db *gorm.DB, returning clause.Returning) (*conflictI
 		}
 		absent := column < 0
 		if absent {
+			if !conflict.DoNothing {
+				return nil, fmt.Errorf("%w: missing conflict column %q", ErrReturningMapping, field.DBName)
+			}
 			column = len(copyValues.Columns)
 			copyValues.Columns = append(copyValues.Columns, clause.Column{Name: field.DBName})
 			for i := range copyValues.Values {
@@ -122,7 +155,10 @@ func planConflictIdentities(db *gorm.DB, returning clause.Returning) (*conflictI
 			}
 			value, err := resolveConflictKey(db, row[column], 0)
 			if err != nil {
-				return nil, fmt.Errorf("%w: primary key %q: %w", ErrReturningMapping, field.DBName, err)
+				return nil, fmt.Errorf("%w: matching column %q: %w", ErrReturningMapping, field.DBName, err)
+			}
+			if !conflict.DoNothing && value == nil {
+				return nil, fmt.Errorf("%w: NULL conflict column %q", ErrReturningMapping, field.DBName)
 			}
 			if defaultConflictKey(value) {
 				missing = append(missing, i)
@@ -132,6 +168,9 @@ func planConflictIdentities(db *gorm.DB, returning clause.Returning) (*conflictI
 			copyValues.Values[i][column] = value
 		}
 		if len(missing) > 0 {
+			if !conflict.DoNothing {
+				return nil, fmt.Errorf("%w: DEFAULT conflict column %q", ErrReturningMapping, field.DBName)
+			}
 			ids, err := reserveConflictIdentities(db, field, len(missing))
 			if err != nil {
 				return nil, err
@@ -149,6 +188,9 @@ func planConflictIdentities(db *gorm.DB, returning clause.Returning) (*conflictI
 		if err != nil {
 			return nil, err
 		}
+		if len(plan.positions[key]) > 0 && (!conflict.DoNothing || returningAll(returning)) {
+			return nil, fmt.Errorf("%w: duplicate matching keys in batch", ErrReturningMapping)
+		}
 		plan.positions[key] = append(plan.positions[key], i)
 	}
 	for i, generated := range allocated {
@@ -160,6 +202,9 @@ func planConflictIdentities(db *gorm.DB, returning clause.Returning) (*conflictI
 		}
 	}
 	internal := append([]clause.Column(nil), returning.Columns...)
+	if len(internal) == 0 {
+		internal = []clause.Column{{Name: "*", Raw: true}}
+	}
 	for _, field := range fields {
 		alias := "__kb_returning_identity"
 		for {
@@ -201,7 +246,12 @@ func (plan *conflictIdentityPlan) scan(rows *countedReturningRows, db *gorm.DB) 
 	if db.AddError(err) != nil {
 		return
 	}
-	if len(columns) != plan.columns+len(plan.fields) {
+	// RETURNING * expands on the server. Only the trailing matching
+	// columns are private, including when the table has extra columns.
+	if returningAll(plan.returning) {
+		plan.columns = len(columns) - len(plan.fields)
+	}
+	if plan.columns <= 0 || len(columns) != plan.columns+len(plan.fields) {
 		db.AddError(fmt.Errorf("%w: unexpected RETURNING identity column count", ErrReturningMapping))
 		return
 	}
@@ -226,6 +276,7 @@ func (plan *conflictIdentityPlan) scan(rows *countedReturningRows, db *gorm.DB) 
 				return
 			}
 			positions = plan.positions[key]
+			delete(plan.positions, key)
 		}
 		if len(positions) == 0 {
 			db.AddError(fmt.Errorf("%w: RETURNING identity has no matching input", ErrReturningMapping))
